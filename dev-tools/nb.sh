@@ -15,6 +15,7 @@ CORE="random malloc misc drawing tree234 sort midend dsf findloop combi"
 cmd=$1; shift
 case $cmd in
 core)
+  mkdir -p $H/inc; [ -f $H/inc/generated-games.h ] || : > $H/inc/generated-games.h   # puzzles.h includes it; the core needs no game
   for f in $CORE; do
     [ -f $J/$f.c ] || continue
     gcc $OPT -std=gnu99 -w $D -I$H/inc -I$J -I$JV -I$JV/linux -c $J/$f.c -o $OD/$f.o || exit 1

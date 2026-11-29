@@ -66,6 +66,9 @@ int main(int argc, char **argv)
     if (getenv("CORE_HARD")) dbg_core_hard = atoi(getenv("CORE_HARD"));
     if (getenv("CORE_ITERS")) dbg_core_iters = atoi(getenv("CORE_ITERS"));
     if (getenv("CORE_GOES")) dbg_core_goes = atoi(getenv("CORE_GOES"));
+    if (getenv("SEARCH_ITERS")) dbg_search_iters = atoi(getenv("SEARCH_ITERS"));
+    if (getenv("NOCHAIN")) dbg_nochain = 1;
+    if (getenv("CHAIN_SQUARES")) dbg_chain_squares = atoi(getenv("CHAIN_SQUARES"));
     p.w = atoi(argv[1]);
     p.h = atoi(argv[2]);
     p.diff = atoi(argv[3]);

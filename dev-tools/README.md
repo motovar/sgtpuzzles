@@ -27,25 +27,51 @@ with Pillow for the icons).
   24 tiles, the search up to 40), hints are right and finish a game, boards with wrong arrows are called wrong, Solve,
   descriptions typed in, parameters (sides below 2, overflow, garbage) and the numbers of the clues from 1024 up (2x8192).
   `tests/moscogen.c <w> <h> <level 0|1|2> <seeds> [count]` times the generator and checks each puzzle with a solver of its
-  own (env `CORE_HARD`, `CORE_EASY`, `CORE_ITERS`, `CORE_GOES` tune the cores); `tests/moscobench.c` times one annealing
+  own (env `CORE_HARD`, `CORE_EASY`, `CORE_ITERS`, `CORE_GOES` tune the cores, `SEARCH_ITERS` the swaps of the search for a
+  small board (per tile), `NOCHAIN=1` leaves out the chain and `CHAIN_SQUARES` is the number of clue squares that the chain needs;
+  they work because the test defines `MOSCO_DEBUG`); `tests/moscobench.c` times one annealing
   step. Build them with `tests/empty.c` as the game file.
 * `m3dtest/` - wall symmetry / reachability test for the Maze 3D generator.
 * `icons/icontool.c` + `icons/render.py` - records what a game draws and renders the day and night icons;
   `icons/frame.py` renders the whole last frame (any shape, clips honoured, `--strip` puts several side by side,
   `--night --keep <colour indices>`), to look at a game at a point of an animation (`... key:523 timer:0.1`).
 * Minor Finder (`tests/mf*.c`; they `#include` the game, so build them with `tests/empty.c` as the game file and
-  `-I<app>/app/src/main/jni/extras-holderbach`; `JNI=<app>/app/src/main/jni` if this directory is not inside the app):
-  - `mftest` - graph operations against a plain adjacency matrix, the solver against brute force over all
-    labellings and against the rules of the game themselves (contract an edge, delete an edge, delete a point), planted
-    instances (a minor that is known to be there), and the hints of 260 generated games, every sequence of which must
-    end in a win. `MF_VERBOSE=1` also re-solves the instances that the solver gave up on with 300 million nodes.
+  `-I<app>/app/src/main/jni/extras-holderbach`; `JNI=<app>/app/src/main/jni` if this directory is not inside the app).
+  The game has no fixed limit on the sizes (the points are sets of `word_t`), so the tests are written for any size, and
+  `-DMF_WORD=uint8_t` (or `uint16_t`) builds the game with words so narrow that every set of more than 8 (16) points
+  has several of them, which is how the multiword code is tested on small graphs.
+  - `mftest [what [rounds]]` - what: `all ops sets brute semantic planted hints iso params range descfuzz moves play sym
+    bigk pieces`.  Sets against plain arrays, graph operations against a plain adjacency matrix, the solver against brute
+    force over all labellings and against the rules of the game themselves (contract an edge, delete an edge, delete a
+    point), planted instances (a minor that is known to be there), the hints of the generated games (every sequence must
+    end in a win), isomorphism, parameters and descriptions typed in (also garbage), moves and whole games, minors with many
+    automorphisms (`sym`: K6,6, K10, ...), big complete graphs (`bigk`), and the pieces of the generator
+    as a guide for the search (`pieces`).  Build it three ways: as it is, with `-DMF_WORD=uint8_t` (and `uint16_t`),
+    and with `ASAN=1` (ASAN + UBSAN + LSan).  `MF_VERBOSE=1` also re-solves the instances that the solver gave up on with
+    300 million nodes.
   - `mfgen <seeds> [first seed]` - the generator against the original one, game by game and for every combination of
-    parameters (the descriptions must be identical), and the check that every game it makes is valid and good. Needs
-    `orig_gen.c`: `sh tests/mkorig.sh <original minorfinder.c> > orig_gen.c`, then
+    parameters of the old range (the descriptions must be identical), and the check that every game it makes is valid
+    and good.  Needs `orig_gen.c`: `sh tests/mkorig.sh <original minorfinder.c> > orig_gen.c`, then
     `XSRC=orig_gen.c sh nb.sh prog minorfinder tests/empty.c tests/mfgen.c mfgen -I<...>/extras-holderbach -DUI_UPDATE=MOVE_UI_UPDATE`.
-  - `mfperf <seeds> [node limit] [damage] [only n_base]` - how hard the first hint of a game is (nodes, time), also for
-    positions after random damage; `mfui [rounds]` - gestures in pixels through `interpret_move` (a drag, two taps, long
-    press, release outside the window, ...): what comes out has to be what the player meant, and always a move that
-    `execute_move` accepts; `mfconn` - the minors of the generated games are connected; `mfspecial` - the K5 / K3,3 modes.
+    135000 games (`mfgen 1000 ...`, every mode and size) came out identical.
+  - `mfdiff solver|game <n> <seed>` - the rewrite against the version before it (commit 1557052: sets of 32 bits, plan of
+    at most 96 steps): both print one line for each instance (result, number of nodes, labels, steps of the plan) or each
+    step of a game (descriptions, moves, hints, solutions), and the two outputs have to be identical.  Build the old one
+    from the old file with `-DMF_OLD` and the new one with `-DMF_NO_PIECES` (the old one never tried the pieces of the
+    generator first):
+    `git show 1557052:app/src/main/jni/extras-holderbach/minorfinder.c > b/old/minorfinder.c`,
+    `sh nb.sh prog minorfinder tests/empty.c tests/mfdiff.c mfdiff_old -Ib/old -DMF_OLD`,
+    `sh nb.sh prog minorfinder tests/empty.c tests/mfdiff.c mfdiff_new -I<...>/extras-holderbach -DMF_NO_PIECES`,
+    then `b/mfdiff_old solver 9000 7 > old.txt; b/mfdiff_new solver 9000 7 > new.txt; cmp old.txt new.txt`.
+  - `mfperf <seeds> [node limit] [damage] [only n_base]` - how hard the first hint of a game is (nodes, work, time), also
+    for positions after random damage; `mfdev <n> [steps]` - the solver on positions after moves that are not in keeping
+    with the pieces of the generator; `mfgood` - how often the pieces of the generator are no solution and what the search
+    says then; `mfstat [seeds]` - how many edges the minor and the big graph have, for minors of 3 to 40 points (the
+    generator makes them dense: from 8 points up nearly every edge that could be there is); `mfext <n_base> <n_min> <seeds> [mode [first seed]]` - games of any size (to 2000 points):
+    make, check, play to the end with hints, Solve (times, steps); `mfsymdbg` - the search for minors with many
+    automorphisms.
+  - `mfui [rounds]` - gestures in pixels through `interpret_move` (a drag, two taps, long press, release outside the
+    window, ...): what comes out has to be what the player meant, and always a move that `execute_move` accepts (also
+    on big games); `mfconn` - the minors of the generated games are connected; `mfspecial` - the K5 / K3,3 modes.
 * `icons/mf_search.py`, `mf_icon.py`, `mf_staged.py` - pick a good game and make the ten icons of Minor Finder
   (`mf_staged.py make <res directory>`); they run `b/icontool_minorfinder` (or `$ICONTOOL`).

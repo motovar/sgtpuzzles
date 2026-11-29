@@ -19,8 +19,8 @@ int main(void)
                 r = random_new(sbuf, strlen(sbuf));
                 desc = new_game_desc(&p, r, &aux, false);
                 s = new_game(NULL, &p, desc);
-                d0 = POPCOUNT(s->sh->madj[0]);
-                for (i = 0; i < nm; i++) if (POPCOUNT(s->sh->madj[i]) != d0) regular = 0;
+                d0 = set_count(MADJ(s->sh, 0), s->sh->kw);
+                for (i = 0; i < nm; i++) if (set_count(MADJ(s->sh, i), s->sh->kw) != d0) regular = 0;
                 if (nm == 5 && s->sh->nmedges == 10 && regular && d0 == 4) e5++;
                 else if (nm == 6 && s->sh->nmedges == 9 && regular && d0 == 3) e33++;
                 else other++;

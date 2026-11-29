@@ -12,6 +12,15 @@ static int failures = 0;
 static random_state *rs;
 static int rnd(int n) { return (int)random_upto(rs, n); }
 
+/* the points and edges of a state (any number of points) */
+#define ALIVE(st, v) set_has(BG_ALIVE(&(st)->g), (v))
+#define ADJ(st, a, b) set_has(BG_ADJ(&(st)->g, (a)), (b))
+#define NP(st) ((st)->g.n)
+static bool same_graph(const game_state *a, const game_state *b)
+{
+    return bg_equal(&a->g, &b->g);
+}
+
 struct env {
     game_params p;
     game_state *st;
@@ -98,9 +107,9 @@ static double dist_to_nearest(const struct env *e, double ux, double uy, int exc
 {
     double best = 1e9;
     int v;
-    for (v = 0; v < MAXB; v++) {
+    for (v = 0; v < NP(e->st); v++) {
         double d;
-        if (!(e->st->g.alive >> v & 1) || v == except) continue;
+        if (!ALIVE(e->st, v) || v == except) continue;
         d = hypot(e->st->x[v] - ux, e->st->y[v] - uy);
         if (d < best) best = d;
     }
@@ -111,9 +120,9 @@ static int nearest(const struct env *e, double ux, double uy)
 {
     double best = 1e9;
     int v, bv = -1;
-    for (v = 0; v < MAXB; v++) {
+    for (v = 0; v < NP(e->st); v++) {
         double d;
-        if (!(e->st->g.alive >> v & 1)) continue;
+        if (!ALIVE(e->st, v)) continue;
         d = hypot(e->st->x[v] - ux, e->st->y[v] - uy);
         if (d < best) { best = d; bv = v; }
     }
@@ -136,13 +145,13 @@ static bool clear_hit(const struct env *e, int v)
 static void scenario_tap_tap(struct env *e)
 {
     int v, w;
-    for (v = 0; v < MAXB; v++) {
-        if (!(e->st->g.alive >> v & 1) || !clear_hit(e, v)) continue;
-        for (w = 0; w < MAXB; w++) {
+    for (v = 0; v < NP(e->st); v++) {
+        if (!ALIVE(e->st, v) || !clear_hit(e, v)) continue;
+        for (w = 0; w < NP(e->st); w++) {
             int vx, vy, wx, wy;
             char *r, expect[32];
             game_state *keep;
-            if (!(e->st->g.adj[v] >> w & 1) || !clear_hit(e, w)) continue;
+            if (!ADJ(e->st, v, w) || !clear_hit(e, w)) continue;
             pix_of_point(e, v, &vx, &vy);
             pix_of_point(e, w, &wx, &wy);
             keep = dup_game(e->st);
@@ -154,7 +163,7 @@ static void scenario_tap_tap(struct env *e)
             sprintf(expect, "%d:%d-%d;", MOVE_CONTRACT, w, v);
             CHECK(is_move(r) && !strcmp(r, expect));
             if (is_move(r)) sfree(r);
-            CHECK(!(e->st->g.alive >> v & 1) && (e->st->g.alive >> w & 1));
+            CHECK(!ALIVE(e->st, v) && ALIVE(e->st, w));
             free_game(e->st);
             e->st = keep;
             e->ui->selected = -1;
@@ -166,13 +175,13 @@ static void scenario_tap_tap(struct env *e)
 static void scenario_drag_contract(struct env *e)
 {
     int v, w;
-    for (v = 0; v < MAXB; v++) {
-        if (!(e->st->g.alive >> v & 1) || !clear_hit(e, v)) continue;
-        for (w = 0; w < MAXB; w++) {
+    for (v = 0; v < NP(e->st); v++) {
+        if (!ALIVE(e->st, v) || !clear_hit(e, v)) continue;
+        for (w = 0; w < NP(e->st); w++) {
             int vx, vy, wx, wy, i;
             char *r, expect[32];
             game_state *keep;
-            if (!(e->st->g.adj[v] >> w & 1) || !clear_hit(e, w)) continue;
+            if (!ADJ(e->st, v, w) || !clear_hit(e, w)) continue;
             pix_of_point(e, v, &vx, &vy);
             pix_of_point(e, w, &wx, &wy);
             keep = dup_game(e->st);
@@ -195,8 +204,8 @@ static void scenario_drag_contract(struct env *e)
 static void scenario_drag_free(struct env *e)
 {
     int v, tries;
-    for (v = 0; v < MAXB; v++) {
-        if (!(e->st->g.alive >> v & 1) || !clear_hit(e, v)) continue;
+    for (v = 0; v < NP(e->st); v++) {
+        if (!ALIVE(e->st, v) || !clear_hit(e, v)) continue;
         for (tries = 0; tries < 50; tries++) {
             int vx, vy, tx, ty, i;
             double tux, tuy, du;
@@ -228,8 +237,7 @@ static void scenario_drag_free(struct env *e)
                 sprintf(expect, "%d:%d-", MOVE_DRAG, v);
                 CHECK(!strncmp(r, expect, strlen(expect)));
                 CHECK(labs(ex - X) <= (long)du + 2 && labs(ey - Y) <= (long)du + 2);
-                CHECK(e->st->g.alive == keep->g.alive);
-                CHECK(!memcmp(e->st->g.adj, keep->g.adj, sizeof keep->g.adj));
+                CHECK(same_graph(e->st, keep));
                 sfree(r);
             }
             free_game(e->st);
@@ -244,8 +252,8 @@ static void scenario_delete(struct env *e)
 {
     int v, a, b;
     /* a point */
-    for (v = 0; v < MAXB; v++) {
-        if (!(e->st->g.alive >> v & 1) || !clear_hit(e, v)) continue;
+    for (v = 0; v < NP(e->st); v++) {
+        if (!ALIVE(e->st, v) || !clear_hit(e, v)) continue;
         {
             int vx, vy;
             char *r, expect[32];
@@ -257,7 +265,7 @@ static void scenario_delete(struct env *e)
             sprintf(expect, "%d:%d;", MOVE_DELPOINT, v);
             CHECK(is_move(r) && !strcmp(r, expect));
             if (is_move(r)) sfree(r);
-            CHECK(!(e->st->g.alive >> v & 1));
+            CHECK(!ALIVE(e->st, v));
             free_game(e->st);
             e->st = keep;
             /* and not when the pointer was taken away before it was let go */
@@ -268,19 +276,19 @@ static void scenario_delete(struct env *e)
                 r = ev(e, RIGHT_DRAG, vx + away, vy + away); CHECK(!is_move(r));
                 CHECK(!e->ui->armed);
                 r = ev(e, RIGHT_RELEASE, vx + away, vy + away); CHECK(!is_move(r));
-                CHECK(e->st->g.alive == same->g.alive);
+                CHECK(same_graph(e->st, same));
                 free_game(same);
             }
         }
         break;
     }
     /* an edge: press in the middle of it */
-    for (a = 0; a < MAXB; a++) {
-        for (b = a + 1; b < MAXB; b++) {
+    for (a = 0; a < NP(e->st); a++) {
+        for (b = a + 1; b < NP(e->st); b++) {
             double mx, my;
             int x, y, nv;
             char *r;
-            if (!(e->st->g.alive >> a & 1) || !(e->st->g.adj[a] >> b & 1)) continue;
+            if (!ALIVE(e->st, a) || !ADJ(e->st, a, b)) continue;
             mx = (e->st->x[a] + e->st->x[b]) / 2.0;
             my = (e->st->y[a] + e->st->y[b]) / 2.0;
             nv = nearest(e, mx, my);
@@ -299,8 +307,8 @@ static void scenario_delete(struct env *e)
                     sprintf(expect, "%d:%d-%d;", MOVE_DELEDGE, ea, eb);
                     CHECK(!strcmp(r, expect));
                     sfree(r);
-                    CHECK(!(e->st->g.adj[ea] >> eb & 1));
-                    CHECK(e->st->g.alive == keep->g.alive);
+                    CHECK(!ADJ(e->st, ea, eb));
+                    CHECK(bg_points(&e->st->g) == bg_points(&keep->g));
                 }
                 free_game(e->st);
                 e->st = keep;
@@ -337,19 +345,19 @@ static void scenario_misc(struct env *e)
     r = interpret_move(e->st, e->ui, e->ds, 10, 10, CURSOR_UP); CHECK(r == MOVE_UNUSED);
     r = interpret_move(e->st, e->ui, e->ds, 10, 10, 'a'); CHECK(r == MOVE_UNUSED);
     /* let go outside of the window: nothing happens, and the point stays where it was */
-    for (v = 0; v < MAXB; v++) {
-        if ((e->st->g.alive >> v & 1) && clear_hit(e, v)) {
+    for (v = 0; v < NP(e->st); v++) {
+        if (ALIVE(e->st, v) && clear_hit(e, v)) {
             int vx, vy;
             game_state *keep = dup_game(e->st);
             pix_of_point(e, v, &vx, &vy);
             r = ev(e, LEFT_BUTTON, vx, vy); CHECK(r == NULL);
             r = ev(e, LEFT_DRAG, -30, vy); CHECK(r == NULL);
             r = ev(e, LEFT_RELEASE, -30, vy); CHECK(r == NULL);
-            CHECK(e->st->g.alive == keep->g.alive && e->st->x[v] == keep->x[v] && e->st->y[v] == keep->y[v]);
+            CHECK(same_graph(e->st, keep) && e->st->x[v] == keep->x[v] && e->st->y[v] == keep->y[v]);
             r = ev(e, LEFT_BUTTON, vx, vy); CHECK(r == NULL);
             r = ev(e, LEFT_DRAG, -1, -1); CHECK(r == NULL);       /* what the app sends when the finger leaves the screen */
             r = ev(e, LEFT_RELEASE, -1, -1); CHECK(r == NULL);
-            CHECK(e->st->g.alive == keep->g.alive && e->st->x[v] == keep->x[v] && e->st->y[v] == keep->y[v]);
+            CHECK(same_graph(e->st, keep) && e->st->x[v] == keep->x[v] && e->st->y[v] == keep->y[v]);
             free_game(keep);
             break;
         }
@@ -361,32 +369,38 @@ static void scenario_misc(struct env *e)
 static void check_state(const struct env *e)
 {
     const game_state *s = e->st;
-    int a, b, n = s->params.n_base;
+    const bgraph *g = &s->g;
+    int a, b, n = s->params.n_base, nw = g->nw;
     long hi = (long)(n + 2) * COORDUNIT;
-    CHECK(POPCOUNT(s->g.alive) >= 0 && (s->g.alive >> n) == 0);
-    for (a = 0; a < MAXB; a++) {
-        CHECK(!(s->g.adj[a] >> a & 1));
-        if (!(s->g.alive >> a & 1)) {
-            CHECK(s->g.adj[a] == 0);
+    CHECK(g->n == n && nw == set_words(n));
+    for (a = n; a < nw * WORD_BITS; a++) {
+        CHECK(!set_has(BG_ALIVE(g), a));
+        for (b = 0; b < n; b++) CHECK(!set_has(BG_ADJ(g, b), a));
+    }
+    for (a = 0; a < n; a++) {
+        CHECK(!set_has(BG_ADJ(g, a), a));
+        if (!set_has(BG_ALIVE(g), a)) {
+            CHECK(set_empty(BG_ADJ(g, a), nw));
             continue;
         }
         CHECK(s->x[a] >= 0 && s->x[a] <= hi && s->y[a] >= 0 && s->y[a] <= hi);
-        CHECK((s->g.adj[a] & ~s->g.alive) == 0);
-        for (b = 0; b < MAXB; b++)
-            CHECK(((s->g.adj[a] >> b) & 1) == ((s->g.adj[b] >> a) & 1));
+        for (b = 0; b < n; b++) {
+            CHECK(set_has(BG_ADJ(g, a), b) == set_has(BG_ADJ(g, b), a));
+            if (set_has(BG_ADJ(g, a), b)) CHECK(set_has(BG_ALIVE(g), b));
+        }
     }
     CHECK(s->solved == bg_is_minor(&s->g, s->sh));
 }
 
 static int pick_point(const struct env *e)
 {
-    int v, tries;
-    if (!e->st->g.alive) return -1;
+    int v, tries, n = NP(e->st);
+    if (bg_points(&e->st->g) == 0) return -1;
     for (tries = 0; tries < 100; tries++) {
-        v = rnd(MAXB);
-        if (e->st->g.alive >> v & 1) return v;
+        v = rnd(n);
+        if (ALIVE(e->st, v)) return v;
     }
-    return CTZ(e->st->g.alive);
+    return set_first(BG_ALIVE(&e->st->g), e->st->g.nw);
 }
 
 static void jitter(const struct env *e, int *x, int *y, int amount)
@@ -428,11 +442,11 @@ static void random_gesture(struct env *e)
         r = ev(e, RIGHT_RELEASE, x + (rnd(4) == 0 ? rnd(41) - 20 : 0), y); if (is_move(r)) sfree(r);
     } else if (kind < 85) {                /* delete an edge, or something near it */
         int a = v, b = -1;
-        mask_t m = e->st->g.adj[a];
-        if (m) {
-            int c = rnd(POPCOUNT(m));
-            for (; c > 0; c--) m &= m - 1;
-            b = CTZ(m);
+        int deg = set_count(BG_ADJ(&e->st->g, a), e->st->g.nw);
+        if (deg) {
+            int c = rnd(deg);
+            b = set_first(BG_ADJ(&e->st->g, a), e->st->g.nw);
+            for (; c > 0; c--) b = set_next(BG_ADJ(&e->st->g, a), e->st->g.nw, b + 1);
             pix(e, (e->st->x[a] * 2.0 + e->st->x[b]) / 3.0 + 0.5 * (rnd(5) - 2), (e->st->y[a] * 2.0 + e->st->y[b]) / 3.0, &x, &y);
         }
         r = ev(e, RIGHT_BUTTON, x, y); if (is_move(r)) sfree(r);
@@ -460,6 +474,11 @@ int main(int argc, char **argv)
 
     for (r = 0; r < rounds; r++) {
         int mode = rnd(2), nb = mode ? 19 + rnd(5) : 15 + rnd(9), nm = mode ? 5 + rnd(2) : 4 + rnd(3);
+        if (r % 4 == 3) {                  /* a big game */
+            mode = 0;
+            nb = 30 + rnd(r % 8 == 7 ? 470 : 100);
+            nm = 2 + rnd(nb / 2 > 60 ? 59 : nb / 2 - 1);
+        }
         int layout = rnd(2) ? LAYOUT_SIDE : LAYOUT_STACKED, ts = sizes[rnd((int)lenof(sizes))], i;
         char seed[32];
         struct env *e;
