@@ -14,18 +14,28 @@
  *
  * The game is by Samuel Holderbach ("Minorensucher", from his bachelor
  * thesis, https://github.com/elsamuray7/Minorfinder); the generator of the
- * games below is his.  What is new in this version:
+ * games below is his, and makes exactly the same games as before for the
+ * sizes that it was made for.  What is new in this version:
  *
- *  - the position of a game is kept as bit masks (an adjacency matrix),
- *    which makes every move cheap, and makes it simple to check whether the
- *    big graph is the minor;
+ *  - there is no fixed most number of points: the position of a game is
+ *    kept as sets of points (arrays of bit masks, as many words as the graph
+ *    needs), which makes every move cheap and makes it quick to check whether
+ *    the big graph is the minor.  The minor can have any number of points
+ *    (from 1; the special mode is for K5 and K3,3), and the big graph at
+ *    least twice as many.  What is left of a limit is the memory that the
+ *    generator needs for the edges (in proportion to the square of the
+ *    points of the big graph), which is why that has at most 2000 points;
  *  - an exact solver replaces the brute force search of the first version.
  *    It looks for a division of the points into connected "branch sets", one
  *    for each point of the minor, such that two sets touch if the
  *    corresponding points of the minor are joined; it uses constraint
- *    propagation and prunes symmetric alternatives.  It serves Solve and
- *    "Show next step", and it says so if no solution can be found from the
- *    position that is on the screen;
+ *    propagation and prunes symmetric alternatives.  The work that it does
+ *    is counted, so that for a big graph it gives up after about the same
+ *    time as for a small one ("not found in time") and does not run on.  It
+ *    serves Solve and "Show next step" (which first use the pieces that the
+ *    generator made, and so are quick for any size as long as the moves
+ *    are in keeping with them), and it says so if no solution can be found
+ *    from the position that is on the screen;
  *  - the generator also checks that the game it has made can be solved;
  *  - the game description and the moves are checked completely;
  *  - touch screens: the points are easy to hit, a tap and then a tap on a
@@ -44,19 +54,167 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include "puzzles.h"
 #include "tree234.h"
 
-typedef uint32_t mask_t;               /* a set of at most 32 points */
+/*
+ * Sets of points.  A set is an array of words (bit masks), as many as the graph
+ * needs: nw words for a graph of n points.  A point is in a set if its bit is
+ * there, so there is no most number of points.  (MF_WORD is another type of
+ * word, for tests: with narrow words even a small graph needs several of them.)
+ */
+#ifndef MF_WORD
+#define MF_WORD uint64_t
+#endif
+typedef MF_WORD word_t;
 
-#define POPCOUNT(x) __builtin_popcount(x)
-#define CTZ(x) __builtin_ctz(x)
+#define WORD_BITS ((int)(8 * sizeof(word_t)))
 
-enum {
-    MAXB = 23,                         /* most points of the big graph */
-    MAXM = 6                           /* most points of the minor */
-};
+static int word_popcount(word_t x) { return __builtin_popcountll((unsigned long long)x); }
+static int word_ctz(word_t x) { return __builtin_ctzll((unsigned long long)x); }
+
+/* how many words a set of n points takes (one at least) */
+static int set_words(int n)
+{
+    int w = (int)(((long)n + WORD_BITS - 1) / WORD_BITS);
+    return w < 1 ? 1 : w;
+}
+
+static bool set_has(const word_t *s, int i)
+{
+    return (s[i / WORD_BITS] >> (i % WORD_BITS)) & 1;
+}
+
+static void set_add(word_t *s, int i)
+{
+    s[i / WORD_BITS] |= (word_t)((word_t)1 << (i % WORD_BITS));
+}
+
+static void set_del(word_t *s, int i)
+{
+    s[i / WORD_BITS] &= (word_t)~((word_t)1 << (i % WORD_BITS));
+}
+
+static void set_clear(word_t *d, int nw)
+{
+    memset(d, 0, (size_t)nw * sizeof(word_t));
+}
+
+static void set_copy(word_t *d, const word_t *s, int nw)
+{
+    memcpy(d, s, (size_t)nw * sizeof(word_t));
+}
+
+static void set_or(word_t *d, const word_t *a, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        d[i] |= a[i];
+}
+
+static void set_and(word_t *d, const word_t *a, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        d[i] &= a[i];
+}
+
+static void set_andnot(word_t *d, const word_t *a, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        d[i] &= (word_t)~a[i];
+}
+
+/* the points 0 to n - 1 */
+static void set_fill(word_t *d, int n, int nw)
+{
+    int i;
+    set_clear(d, nw);
+    for (i = 0; i < n; i++)
+        set_add(d, i);
+}
+
+static bool set_empty(const word_t *s, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        if (s[i])
+            return false;
+    return true;
+}
+
+static bool set_equal(const word_t *a, const word_t *b, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        if (a[i] != b[i])
+            return false;
+    return true;
+}
+
+/* is every point of a in b? */
+static bool set_subset(const word_t *a, const word_t *b, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        if (a[i] & (word_t)~b[i])
+            return false;
+    return true;
+}
+
+/* do a and b have a point in common? */
+static bool set_meet(const word_t *a, const word_t *b, int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++)
+        if (a[i] & b[i])
+            return true;
+    return false;
+}
+
+static int set_count(const word_t *s, int nw)
+{
+    int i, n = 0;
+    for (i = 0; i < nw; i++)
+        n += word_popcount(s[i]);
+    return n;
+}
+
+/* how many points a and b have in common */
+static int set_count_and(const word_t *a, const word_t *b, int nw)
+{
+    int i, n = 0;
+    for (i = 0; i < nw; i++)
+        n += word_popcount((word_t)(a[i] & b[i]));
+    return n;
+}
+
+/* the first point of the set that is i or later (or -1), to go through a set:
+ * for (v = set_next(s, nw, 0); v >= 0; v = set_next(s, nw, v + 1)) */
+static int set_next(const word_t *s, int nw, int i)
+{
+    int w = i / WORD_BITS;
+    word_t x;
+
+    if (w >= nw)
+        return -1;
+    x = (word_t)(s[w] & (word_t)((word_t)~(word_t)0 << (i % WORD_BITS)));
+    for (;;) {
+        if (x)
+            return w * WORD_BITS + word_ctz(x);
+        if (++w >= nw)
+            return -1;
+        x = s[w];
+    }
+}
+
+static int set_first(const word_t *s, int nw)
+{
+    return set_next(s, nw, 0);
+}
 
 /*
  * The colours.  The first one is skipped when the night colours are made, as
@@ -106,12 +264,16 @@ static const struct game_params special_presets[] = {
     { MODE_SPECIAL, 23, 6 }
 };
 
-#define MIN_BASE_DEFAULT 15
-#define MAX_BASE 23
-#define MIN_MINOR_DEFAULT 4
-#define MAX_MINOR 6
-#define MIN_BASE_SPECIAL 19
-#define MIN_MINOR_SPECIAL 5
+/*
+ * What a game needs.  Every point of the minor is made of two points of the big
+ * graph or more (the generator makes a piece of that many for it), so the big
+ * graph needs at least twice as many points.  Apart from that the only limit is
+ * the memory of the generator (it takes space in proportion to the square of the
+ * number of points of the big graph: about 40 bytes for each pair).
+ */
+#define MAX_BASE_POINTS 2000
+#define STRINGIFY_(x) #x
+#define STRINGIFY(x) STRINGIFY_(x)
 
 static game_params *default_params(void)
 {
@@ -154,12 +316,33 @@ static game_params *dup_params(const game_params *params)
     return ret;
 }
 
+/* A whole number (digits only): it stops growing at a hundred million, which
+ * no game can have, and so the checks that come later see that it is too big. */
+static bool parse_int(const char **p, int *out)
+{
+    long v = 0;
+    int digits = 0;
+
+    while (isdigit((unsigned char)**p)) {
+        if (v < 100000000L)
+            v = v * 10 + (**p - '0');
+        (*p)++;
+        digits++;
+    }
+    if (!digits)
+        return false;
+    *out = (int)v;
+    return true;
+}
+
 static void decode_params(game_params *params, char const *string)
 {
-    int mode, nb, nm, n = 0;
+    const char *p = string;
+    int mode, nb, nm;
 
     /* mode-basexminor, for example 0-15x4; anything else gives the default */
-    if (sscanf(string, "%d-%dx%d%n", &mode, &nb, &nm, &n) == 3) {
+    if (parse_int(&p, &mode) && *p++ == '-' && parse_int(&p, &nb) &&
+        *p++ == 'x' && parse_int(&p, &nm)) {
         params->mode = mode;
         params->n_base = nb;
         params->n_min = nm;
@@ -200,12 +383,34 @@ static config_item *game_configure(const game_params *params)
     return ret;
 }
 
+/* The number that was typed (a minus sign and spaces are allowed, other
+ * things are not: they give 0, which no game has). */
+static int config_int(const char *s)
+{
+    bool neg = false;
+    int v = 0;
+
+    while (*s == ' ')
+        s++;
+    if (*s == '-') {
+        neg = true;
+        s++;
+    }
+    if (!parse_int(&s, &v))
+        return 0;
+    while (*s == ' ')
+        s++;
+    if (*s)
+        return 0;
+    return neg ? -v : v;
+}
+
 static game_params *custom_params(const config_item *cfg)
 {
     game_params *ret = snew(game_params);
     ret->mode = cfg[0].u.choices.selected;
-    ret->n_base = atoi(cfg[1].u.string.sval);
-    ret->n_min = atoi(cfg[2].u.string.sval);
+    ret->n_base = config_int(cfg[1].u.string.sval);
+    ret->n_min = config_int(cfg[2].u.string.sval);
     return ret;
 }
 
@@ -213,20 +418,21 @@ static const char *validate_params(const game_params *params, bool full)
 {
     switch (params->mode) {
       case MODE_DEFAULT:
-        if (params->n_base < MIN_BASE_DEFAULT || params->n_base > MAX_BASE)
-            return "The big graph must have between 15 and 23 points";
-        if (params->n_min < MIN_MINOR_DEFAULT || params->n_min > MAX_MINOR)
-            return "The minor must have between 4 and 6 points";
+        if (params->n_min < 1)
+            return "The minor must have at least 1 point";
         break;
       case MODE_SPECIAL:
-        if (params->n_base < MIN_BASE_SPECIAL || params->n_base > MAX_BASE)
-            return "With K5 or K3,3, the big graph must have between 19 and 23 points";
-        if (params->n_min < MIN_MINOR_SPECIAL || params->n_min > MAX_MINOR)
+        if (params->n_min != 5 && params->n_min != 6)
             return "K5 has 5 points and K3,3 has 6: the minor must have 5 or 6 points";
         break;
       default:
         return "Unknown kind of minor";
     }
+    if (params->n_base > MAX_BASE_POINTS)
+        return "The big graph can have " STRINGIFY(MAX_BASE_POINTS) " points at the most "
+               "(the generator needs memory in proportion to the square of that number)";
+    if ((long)params->n_base < 2L * params->n_min)
+        return "The big graph must have at least twice as many points as the minor";
     return NULL;
 }
 
@@ -234,10 +440,10 @@ static const char *validate_params(const game_params *params, bool full)
  * The graphs and the state of the game.
  *
  * Points are numbered, and the points of a graph that are still there are a
- * bit mask; the edges are an adjacency matrix of bit masks.  The coordinates
- * of the points are whole numbers in units of which COORDUNIT make a "cell",
- * and a graph of n points lives on a board of n + 2 cells by n + 2 cells,
- * with a margin of one cell.
+ * set; the edges are an adjacency matrix of sets.  The coordinates of the points
+ * are whole numbers in units of which COORDUNIT make a "cell", and a graph of
+ * n points lives on a board of n + 2 cells by n + 2 cells, with a margin of one
+ * cell.
  */
 
 #define POINTRADIUS 5
@@ -245,107 +451,301 @@ static const char *validate_params(const game_params *params, bool full)
 #define COORDLIMIT(n) ((n) + (2 * COORDMARGIN))
 #define COORDUNIT 16
 
+/* A graph with room for n points: the points that are there, then the edges of
+ * point 0, of point 1 and so on (every one a set of nw words). */
 struct bgraph {
-    mask_t alive;                      /* the points that are there */
-    mask_t adj[MAXB];                  /* the edges (symmetric, no loops) */
+    int n, nw;
+    word_t *w;
 };
 typedef struct bgraph bgraph;
 
-/* What does not change in a game, and is shared by all of its states. */
-struct shared {
-    int refcount;
-    int n_base, n_min;
-    long mx[MAXM], my[MAXM];           /* the points of the minor */
-    mask_t madj[MAXM];                 /* the edges of the minor */
-    int nmedges;
-};
+#define BG_ALIVE(g) ((g)->w)
+#define BG_ROWS(g) ((g)->w + (g)->nw)
+#define BG_ADJ(g, v) ((g)->w + (size_t)((v) + 1) * (g)->nw)
 
-struct game_state {
-    game_params params;
-    struct shared *sh;
-    bgraph g;                          /* the big graph as it is now */
-    long x[MAXB], y[MAXB];             /* where its points are */
-    bool solved, cheated;
-};
+/* the number of words, the number of points, the sets: row v of adj, nw words each */
+#define ROW(adj, nw, v) ((adj) + (size_t)(v) * (nw))
+
+static void bg_init(bgraph *g, int n)
+{
+    g->n = n;
+    g->nw = set_words(n);
+    g->w = snewn((size_t)(n + 1) * g->nw, word_t);
+    memset(g->w, 0, (size_t)(n + 1) * g->nw * sizeof(word_t));
+}
+
+static void bg_free(bgraph *g)
+{
+    sfree(g->w);
+    g->w = NULL;
+}
+
+/* d is a graph that is not made yet */
+static void bg_dup(bgraph *d, const bgraph *s)
+{
+    d->n = s->n;
+    d->nw = s->nw;
+    d->w = snewn((size_t)(s->n + 1) * s->nw, word_t);
+    memcpy(d->w, s->w, (size_t)(s->n + 1) * s->nw * sizeof(word_t));
+}
+
+static bool bg_equal(const bgraph *a, const bgraph *b)
+{
+    return a->n == b->n &&
+        !memcmp(a->w, b->w, (size_t)(a->n + 1) * a->nw * sizeof(word_t));
+}
+
+static int bg_points(const bgraph *g)
+{
+    return set_count(BG_ALIVE(g), g->nw);
+}
 
 static int bg_edges(const bgraph *g)
 {
-    int i, n = 0;
-    for (i = 0; i < MAXB; i++)
-        if (g->alive >> i & 1)
-            n += POPCOUNT(g->adj[i]);
+    int v, n = 0;
+    for (v = set_first(BG_ALIVE(g), g->nw); v >= 0;
+         v = set_next(BG_ALIVE(g), g->nw, v + 1))
+        n += set_count(BG_ADJ(g, v), g->nw);
     return n / 2;
 }
 
 static void bg_delete_edge(bgraph *g, int a, int b)
 {
-    g->adj[a] &= ~((mask_t)1 << b);
-    g->adj[b] &= ~((mask_t)1 << a);
+    set_del(BG_ADJ(g, a), b);
+    set_del(BG_ADJ(g, b), a);
 }
 
 static void bg_delete_vertex(bgraph *g, int v)
 {
-    mask_t m;
-    for (m = g->adj[v]; m; m &= m - 1)
-        g->adj[CTZ(m)] &= ~((mask_t)1 << v);
-    g->adj[v] = 0;
-    g->alive &= ~((mask_t)1 << v);
+    word_t *av = BG_ADJ(g, v);
+    int w;
+    for (w = set_first(av, g->nw); w >= 0; w = set_next(av, g->nw, w + 1))
+        set_del(BG_ADJ(g, w), v);
+    set_clear(av, g->nw);
+    set_del(BG_ALIVE(g), v);
 }
 
 /* Merge rec into dom; the edges of rec go to dom (but no loops, no doubles). */
 static void bg_contract(bgraph *g, int dom, int rec)
 {
-    mask_t m, nb = g->adj[rec] & ~((mask_t)1 << dom);
-    bg_delete_vertex(g, rec);
-    g->adj[dom] |= nb;
-    for (m = nb; m; m &= m - 1)
-        g->adj[CTZ(m)] |= (mask_t)1 << dom;
+    word_t *ar = BG_ADJ(g, rec), *ad = BG_ADJ(g, dom);
+    int w;
+    for (w = set_first(ar, g->nw); w >= 0; w = set_next(ar, g->nw, w + 1)) {
+        set_del(BG_ADJ(g, w), rec);
+        if (w != dom) {
+            set_add(BG_ADJ(g, w), dom);
+            set_add(ad, w);
+        }
+    }
+    set_clear(ar, g->nw);
+    set_del(BG_ALIVE(g), rec);
 }
+
+/* What does not change in a game, and is shared by all of its states. */
+struct shared {
+    int refcount;
+    int n_base, n_min;
+    int kw;                            /* the words of a set of points of the minor */
+    long *mx, *my;                     /* the points of the minor */
+    word_t *madj;                      /* the edges of the minor: n_min sets of kw words */
+    int nmedges;
+    int *piece;                        /* the piece of the generator that each point of the big graph is of (a point of the minor), or -1 */
+    /* for the check whether the big graph is the minor (see bg_is_minor) */
+    uint64_t *mcol, *mcol_sorted;      /* the colours of the points of the minor, as they are and sorted */
+    int *mord;                         /* the order in which the points of the minor are taken */
+    /* what "Show next step" has found, for the graph that it was found for */
+    bool hint_valid;
+    bgraph hint_g;
+    int *hint_lab;
+};
+
+#define MADJ(sh, i) ((sh)->madj + (size_t)(i) * (sh)->kw)
+
+struct game_state {
+    game_params params;
+    struct shared *sh;
+    bgraph g;                          /* the big graph as it is now */
+    long *x, *y;                       /* where its points are */
+    bool solved, cheated;
+};
 
 /*
  * Is the graph the minor?  (Is there a bijection of the points that keeps
- * the edges and the non-edges?)
+ * the edges and the non-edges?)  The graphs are first told apart as far as
+ * possible by colours: a point has the colour of its degree, and then again
+ * and again a colour that is made of its own colour and those of its
+ * neighbours (the same function for every graph, so that the colours of
+ * two graphs can be compared).  Graphs that have not the same colours are not the
+ * same; a point of the minor can only go to a point of the same colour, and
+ * as these are mostly all different the search is short.  (It would be
+ * long for graphs that colours cannot tell apart and that are not the same, a
+ * thing which is not made by anything in this game.)
  */
-static bool iso_search(const bgraph *g, const struct shared *sh, const int *vs,
-                       int j, int *img, mask_t used)
-{
-    int c, i, k = sh->n_min;
+#define REFINE_ROUNDS 5
 
-    if (j == k)
+static uint64_t mix64(uint64_t x)
+{
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+/* the colours (col[v] for a point v of alive) of a graph of n points with the edges rows */
+static void iso_colours(const word_t *alive, const word_t *rows, int nw, int n,
+                        uint64_t *col)
+{
+    uint64_t *tmp = snewn(n > 0 ? n : 1, uint64_t);
+    int v, u, r;
+
+    for (v = set_first(alive, nw); v >= 0; v = set_next(alive, nw, v + 1))
+        col[v] = (uint64_t)set_count(ROW(rows, nw, v), nw);
+    for (r = 0; r < REFINE_ROUNDS; r++) {
+        for (v = set_first(alive, nw); v >= 0; v = set_next(alive, nw, v + 1)) {
+            const word_t *av = ROW(rows, nw, v);
+            uint64_t sum = 0;
+            for (u = set_first(av, nw); u >= 0; u = set_next(av, nw, u + 1))
+                sum += mix64(col[u]);
+            tmp[v] = mix64(col[v] * 0x100000001b3ULL + sum);
+        }
+        for (v = set_first(alive, nw); v >= 0; v = set_next(alive, nw, v + 1))
+            col[v] = tmp[v];
+    }
+    sfree(tmp);
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/* what the check needs to know about the minor: colours, and the order for the search */
+static void shared_prepare(struct shared *sh)
+{
+    int k = sh->n_min, kw = sh->kw, i, j, pos;
+    word_t *all = snewn(kw, word_t);
+    int *cs = snewn(k, int), *deg = snewn(k, int), *conn = snewn(k, int);
+    bool *placed = snewn(k, bool);
+
+    set_fill(all, k, kw);
+    sh->mcol = snewn(k, uint64_t);
+    sh->mcol_sorted = snewn(k, uint64_t);
+    sh->mord = snewn(k, int);
+    iso_colours(all, sh->madj, kw, k, sh->mcol);
+    memcpy(sh->mcol_sorted, sh->mcol, (size_t)k * sizeof(uint64_t));
+    qsort(sh->mcol_sorted, k, sizeof(uint64_t), cmp_u64);
+    for (i = 0; i < k; i++) {
+        cs[i] = 0;
+        for (j = 0; j < k; j++)
+            if (sh->mcol[j] == sh->mcol[i])
+                cs[i]++;
+        deg[i] = set_count(MADJ(sh, i), kw);
+        conn[i] = 0;
+        placed[i] = false;
+    }
+    /* the points with the fewest of their colour first, and of those the ones
+     * that are joined to the points that are taken already */
+    for (pos = 0; pos < k; pos++) {
+        int best = -1;
+        for (j = 0; j < k; j++) {
+            if (placed[j])
+                continue;
+            if (best < 0 || cs[j] < cs[best] ||
+                (cs[j] == cs[best] && (conn[j] > conn[best] ||
+                 (conn[j] == conn[best] && deg[j] > deg[best]))))
+                best = j;
+        }
+        sh->mord[pos] = best;
+        placed[best] = true;
+        for (j = set_first(MADJ(sh, best), kw); j >= 0;
+             j = set_next(MADJ(sh, best), kw, j + 1))
+            conn[j]++;
+    }
+    sfree(all);
+    sfree(cs);
+    sfree(deg);
+    sfree(conn);
+    sfree(placed);
+}
+
+struct iso {
+    const bgraph *g;
+    const struct shared *sh;
+    int k;
+    const int *vs;                     /* the points of the graph */
+    const uint64_t *cg;                /* their colours (by the number of the point) */
+    int *img;                          /* where the points of the minor have gone: an index in vs */
+    bool *used;
+};
+
+static bool iso_search(struct iso *I, int pos)
+{
+    const bgraph *g = I->g;
+    int c, i, k = I->k, j;
+
+    if (pos == k)
         return true;
+    j = I->sh->mord[pos];
     for (c = 0; c < k; c++) {
         bool ok = true;
-        if (used >> c & 1)
+        if (I->used[c] || I->cg[I->vs[c]] != I->sh->mcol[j])
             continue;
-        if (POPCOUNT(g->adj[vs[c]]) != POPCOUNT(sh->madj[j]))
-            continue;
-        for (i = 0; i < j; i++) {
-            bool ge = g->adj[vs[c]] >> vs[img[i]] & 1;
-            bool me = sh->madj[j] >> i & 1;
-            if (ge != me) {
+        for (i = 0; i < pos && ok; i++) {
+            int jj = I->sh->mord[i];
+            if (set_has(BG_ADJ(g, I->vs[c]), I->vs[I->img[jj]]) !=
+                set_has(MADJ(I->sh, j), jj))
                 ok = false;
-                break;
-            }
         }
         if (!ok)
             continue;
-        img[j] = c;
-        if (iso_search(g, sh, vs, j + 1, img, used | ((mask_t)1 << c)))
+        I->img[j] = c;
+        I->used[c] = true;
+        if (iso_search(I, pos + 1))
             return true;
+        I->used[c] = false;
     }
     return false;
 }
 
 static bool bg_is_minor(const bgraph *g, const struct shared *sh)
 {
-    int vs[MAXB], img[MAXM], k = 0;
-    mask_t m;
+    struct iso I;
+    int k = sh->n_min, i, v, n = 0;
+    uint64_t *cg, *sorted;
+    int *vs;
+    bool ret = false;
 
-    if (POPCOUNT(g->alive) != sh->n_min)
+    if (bg_points(g) != k)
         return false;
-    for (m = g->alive; m; m &= m - 1)
-        vs[k++] = CTZ(m);
-    return iso_search(g, sh, vs, 0, img, 0);
+    cg = snewn(g->n > 0 ? g->n : 1, uint64_t);
+    sorted = snewn(k, uint64_t);
+    iso_colours(BG_ALIVE(g), BG_ROWS(g), g->nw, g->n, cg);
+    vs = snewn(k, int);
+    I.vs = vs;
+    for (v = set_first(BG_ALIVE(g), g->nw); v >= 0;
+         v = set_next(BG_ALIVE(g), g->nw, v + 1)) {
+        vs[n] = v;
+        sorted[n++] = cg[v];
+    }
+    qsort(sorted, k, sizeof(uint64_t), cmp_u64);
+    if (!memcmp(sorted, sh->mcol_sorted, (size_t)k * sizeof(uint64_t))) {
+        I.g = g;
+        I.sh = sh;
+        I.k = k;
+        I.cg = cg;
+        I.img = snewn(k, int);
+        I.used = snewn(k, bool);
+        for (i = 0; i < k; i++)
+            I.used[i] = false;
+        ret = iso_search(&I, 0);
+        sfree(I.img);
+        sfree(I.used);
+    }
+    sfree(vs);
+    sfree(cg);
+    sfree(sorted);
+    return ret;
 }
 
 /* ---- the description of a game ----
@@ -359,7 +759,8 @@ static bool bg_is_minor(const bgraph *g, const struct shared *sh)
  *   piece for each point of the minor:   index-size,index-size,...;
  *
  * (the generator makes a piece for each point of the minor, joins the pieces
- * as the minor says, adds some points, and then some more edges).
+ * as the minor says, adds some points, and then some more edges).  A graph
+ * without edges has nothing before the semicolon of its edges.
  */
 
 static bool scan_num(const char **p, long maxv, long *out)
@@ -398,33 +799,44 @@ static const char *scan_points(const char **p, int n, long lo, long hi,
                                long *xs, long *ys, int *degs)
 {
     int i;
-    bool seen[MAXB] = { false };
+    bool *seen = snewn(n, bool);
+    const char *err = NULL;
 
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n; i++)
+        seen[i] = false;
+    for (i = 0; i < n && !err; i++) {
         long idx, deg, x, y;
         if (!scan_num(p, n - 1, &idx))
-            return "Point index out of range in game description";
-        if (seen[idx])
-            return "Point index repeated in game description";
-        seen[idx] = true;
-        if (!scan_char(p, '-') || !scan_num(p, n - 1, &deg))
-            return "Bad degree of a point in game description";
-        if (!scan_char(p, '-') || !scan_num(p, hi, &x) || x < lo)
-            return "X-coordinate out of range in game description";
-        if (!scan_char(p, '-') || !scan_num(p, hi, &y) || y < lo)
-            return "Y-coordinate out of range in game description";
-        if (!scan_sep(p, i == n - 1))
-            return "Expected ',' or ';' after a point in game description";
-        xs[idx] = x;
-        ys[idx] = y;
-        degs[idx] = deg;
+            err = "Point index out of range in game description";
+        else if (seen[idx])
+            err = "Point index repeated in game description";
+        else {
+            seen[idx] = true;
+            if (!scan_char(p, '-') || !scan_num(p, n - 1, &deg))
+                err = "Bad degree of a point in game description";
+            else if (!scan_char(p, '-') || !scan_num(p, hi, &x) || x < lo)
+                err = "X-coordinate out of range in game description";
+            else if (!scan_char(p, '-') || !scan_num(p, hi, &y) || y < lo)
+                err = "Y-coordinate out of range in game description";
+            else if (!scan_sep(p, i == n - 1))
+                err = "Expected ',' or ';' after a point in game description";
+            else {
+                xs[idx] = x;
+                ys[idx] = y;
+                degs[idx] = (int)deg;
+            }
+        }
     }
-    return NULL;
+    sfree(seen);
+    return err;
 }
 
-static const char *scan_edges(const char **p, int n, mask_t *adj, int *nedges)
+/* the edges of a graph of n points go into adj (rows of nw words) */
+static const char *scan_edges(const char **p, int n, word_t *adj, int nw, int *nedges)
 {
     *nedges = 0;
+    if (scan_char(p, ';'))
+        return NULL;                   /* no edges */
     for (;;) {
         long a, b;
         if (!scan_num(p, n - 1, &a))
@@ -433,10 +845,10 @@ static const char *scan_edges(const char **p, int n, mask_t *adj, int *nedges)
             return "Edge end point out of range in game description";
         if (a == b)
             return "An edge from a point to itself in game description";
-        if (adj[a] >> b & 1)
+        if (set_has(ROW(adj, nw, a), (int)b))
             return "Edge repeated in game description";
-        adj[a] |= (mask_t)1 << b;
-        adj[b] |= (mask_t)1 << a;
+        set_add(ROW(adj, nw, a), (int)b);
+        set_add(ROW(adj, nw, b), (int)a);
         (*nedges)++;
         if (scan_char(p, ';'))
             break;
@@ -448,56 +860,90 @@ static const char *scan_edges(const char **p, int n, mask_t *adj, int *nedges)
 
 /*
  * Read a description.  On success, *out is a new state (unless out is NULL)
- * and subsizes (unless NULL) the sizes of the pieces.
+ * and subsizes (unless NULL, else room for n_min numbers) the sizes of the pieces.
  */
 static const char *parse_desc(const game_params *params, const char *desc,
                               game_state **out, int *subsizes)
 {
     const char *p = desc;
-    const char *err;
+    const char *err = NULL;
     int nb = params->n_base, nm = params->n_min, i;
-    long lim = COORDLIMIT(nb) * COORDUNIT - COORDMARGIN * COORDUNIT;
-    long mar = COORDMARGIN * COORDUNIT;
-    long mx[MAXM], my[MAXM], bx[MAXB], by[MAXB];
-    int mdeg[MAXM], bdeg[MAXB], mnedges, bnedges, sizes[MAXM], total = 0;
-    mask_t madj[MAXM] = { 0 }, badj[MAXB] = { 0 };
-    bool seen[MAXM] = { false };
+    long lim, mar = COORDMARGIN * COORDUNIT;
+    int nbw, nmw;
+    long *mx, *my, *bx, *by;
+    int *mdeg, *bdeg, *sizes, mnedges, bnedges, total = 0;
+    word_t *madj, *badj;
+    bool *seen;
 
-    if (nb < 1 || nb > MAXB || nm < 1 || nm > MAXM || nm > nb)
+    if (nb < 1 || nb > MAX_BASE_POINTS || nm < 1 || nm > nb)
         return "Invalid parameters";
+    lim = COORDLIMIT(nb) * COORDUNIT - COORDMARGIN * COORDUNIT;
+    nbw = set_words(nb);
+    nmw = set_words(nm);
+
+    mx = snewn(nm, long);
+    my = snewn(nm, long);
+    bx = snewn(nb, long);
+    by = snewn(nb, long);
+    mdeg = snewn(nm, int);
+    bdeg = snewn(nb, int);
+    sizes = snewn(nm, int);
+    seen = snewn(nm, bool);
+    madj = snewn((size_t)nm * nmw, word_t);
+    badj = snewn((size_t)nb * nbw, word_t);
+    memset(madj, 0, (size_t)nm * nmw * sizeof(word_t));
+    memset(badj, 0, (size_t)nb * nbw * sizeof(word_t));
+    for (i = 0; i < nm; i++)
+        seen[i] = false;
 
     if ((err = scan_points(&p, nm, mar, lim, mx, my, mdeg)) != NULL)
-        return err;
-    if ((err = scan_edges(&p, nm, madj, &mnedges)) != NULL)
-        return err;
+        goto done;
+    if ((err = scan_edges(&p, nm, madj, nmw, &mnedges)) != NULL)
+        goto done;
     if ((err = scan_points(&p, nb, mar, lim, bx, by, bdeg)) != NULL)
-        return err;
-    if ((err = scan_edges(&p, nb, badj, &bnedges)) != NULL)
-        return err;
+        goto done;
+    if ((err = scan_edges(&p, nb, badj, nbw, &bnedges)) != NULL)
+        goto done;
     for (i = 0; i < nm; i++) {
         long idx, size;
-        if (!scan_num(&p, nm - 1, &idx))
-            return "Subgraph index out of range in game description";
-        if (seen[idx])
-            return "Subgraph index repeated in game description";
+        if (!scan_num(&p, nm - 1, &idx)) {
+            err = "Subgraph index out of range in game description";
+            goto done;
+        }
+        if (seen[idx]) {
+            err = "Subgraph index repeated in game description";
+            goto done;
+        }
         seen[idx] = true;
-        if (!scan_char(&p, '-') || !scan_num(&p, nb, &size))
-            return "Subgraph size out of range in game description";
-        if (!scan_sep(&p, i == nm - 1))
-            return "Expected ',' or ';' after a subgraph size in game description";
-        sizes[idx] = size;
-        total += size;
+        if (!scan_char(&p, '-') || !scan_num(&p, nb, &size)) {
+            err = "Subgraph size out of range in game description";
+            goto done;
+        }
+        if (!scan_sep(&p, i == nm - 1)) {
+            err = "Expected ',' or ';' after a subgraph size in game description";
+            goto done;
+        }
+        sizes[idx] = (int)size;
+        total += (int)size;
     }
-    if (*p)
-        return "Unexpected text at the end of the game description";
-    if (total > nb)
-        return "The subgraphs are bigger than the graph in game description";
+    if (*p) {
+        err = "Unexpected text at the end of the game description";
+        goto done;
+    }
+    if (total > nb) {
+        err = "The subgraphs are bigger than the graph in game description";
+        goto done;
+    }
     for (i = 0; i < nm; i++)
-        if (mdeg[i] != POPCOUNT(madj[i]))
-            return "Degree of a point of the minor does not match its edges";
+        if (mdeg[i] != set_count(ROW(madj, nmw, i), nmw)) {
+            err = "Degree of a point of the minor does not match its edges";
+            goto done;
+        }
     for (i = 0; i < nb; i++)
-        if (bdeg[i] != POPCOUNT(badj[i]))
-            return "Degree of a point does not match its edges";
+        if (bdeg[i] != set_count(ROW(badj, nbw, i), nbw)) {
+            err = "Degree of a point does not match its edges";
+            goto done;
+        }
 
     if (subsizes)
         for (i = 0; i < nm; i++)
@@ -505,23 +951,41 @@ static const char *parse_desc(const game_params *params, const char *desc,
     if (out) {
         game_state *s = snew(game_state);
         struct shared *sh = snew(struct shared);
+        int v, off = 0;
         s->params = *params;
         s->sh = sh;
         sh->refcount = 1;
         sh->n_base = nb;
         sh->n_min = nm;
+        sh->kw = nmw;
         sh->nmedges = mnedges;
-        for (i = 0; i < MAXM; i++) {
-            sh->mx[i] = i < nm ? mx[i] : 0;
-            sh->my[i] = i < nm ? my[i] : 0;
-            sh->madj[i] = i < nm ? madj[i] : 0;
+        sh->mx = snewn(nm, long);
+        sh->my = snewn(nm, long);
+        sh->madj = snewn((size_t)nm * nmw, word_t);
+        for (i = 0; i < nm; i++) {
+            sh->mx[i] = mx[i];
+            sh->my[i] = my[i];
         }
-        memset(&s->g, 0, sizeof(s->g));
-        memset(s->x, 0, sizeof(s->x));
-        memset(s->y, 0, sizeof(s->y));
-        s->g.alive = nb == 32 ? ~(mask_t)0 : ((mask_t)1 << nb) - 1;
+        memcpy(sh->madj, madj, (size_t)nm * nmw * sizeof(word_t));
+        /* the pieces: the points of the big graph in the order of their numbers */
+        sh->piece = snewn(nb, int);
+        for (v = 0; v < nb; v++)
+            sh->piece[v] = -1;
+        for (i = 0; i < nm; i++) {
+            for (v = off; v < off + sizes[i]; v++)
+                sh->piece[v] = i;
+            off += sizes[i];
+        }
+        shared_prepare(sh);
+        sh->hint_valid = false;
+        sh->hint_lab = snewn(nb, int);
+        memset(&sh->hint_g, 0, sizeof(sh->hint_g));
+        bg_init(&s->g, nb);
+        s->x = snewn(nb, long);
+        s->y = snewn(nb, long);
+        set_fill(BG_ALIVE(&s->g), nb, s->g.nw);
         for (i = 0; i < nb; i++) {
-            s->g.adj[i] = badj[i];
+            set_copy(BG_ADJ(&s->g, i), ROW(badj, nbw, i), nbw);
             s->x[i] = bx[i];
             s->y[i] = by[i];
         }
@@ -529,7 +993,19 @@ static const char *parse_desc(const game_params *params, const char *desc,
         s->cheated = false;
         *out = s;
     }
-    return NULL;
+
+  done:
+    sfree(mx);
+    sfree(my);
+    sfree(bx);
+    sfree(by);
+    sfree(mdeg);
+    sfree(bdeg);
+    sfree(sizes);
+    sfree(seen);
+    sfree(madj);
+    sfree(badj);
+    return err;
 }
 
 static const char *validate_desc(const game_params *params, const char *desc)
@@ -550,15 +1026,36 @@ static game_state *new_game(midend *me, const game_params *params,
 static game_state *dup_game(const game_state *state)
 {
     game_state *ret = snew(game_state);
+    int n = state->params.n_base;
     *ret = *state;
+    bg_dup(&ret->g, &state->g);
+    ret->x = snewn(n, long);
+    ret->y = snewn(n, long);
+    memcpy(ret->x, state->x, (size_t)n * sizeof(long));
+    memcpy(ret->y, state->y, (size_t)n * sizeof(long));
     ret->sh->refcount++;
     return ret;
 }
 
 static void free_game(game_state *state)
 {
-    if (--state->sh->refcount <= 0)
-        sfree(state->sh);
+    struct shared *sh = state->sh;
+    bg_free(&state->g);
+    sfree(state->x);
+    sfree(state->y);
+    if (--sh->refcount <= 0) {
+        if (sh->hint_valid)
+            bg_free(&sh->hint_g);
+        sfree(sh->hint_lab);
+        sfree(sh->piece);
+        sfree(sh->mcol);
+        sfree(sh->mcol_sorted);
+        sfree(sh->mord);
+        sfree(sh->madj);
+        sfree(sh->mx);
+        sfree(sh->my);
+        sfree(sh);
+    }
     sfree(state);
 }
 
@@ -575,7 +1072,7 @@ static void free_game(game_state *state)
  * A point of a connected piece of G with a set in it can be given to a
  * neighbouring set, so only whole pieces of G are left out, and the search
  * labels every other point.  For each label, the set of the points that may
- * still get it is kept as a bit mask, and the masks are narrowed by
+ * still get it is kept, and these sets are narrowed by
  *
  *  - connection: the points that have to get a label must be joined, by
  *    points that may get it;
@@ -587,42 +1084,83 @@ static void free_game(game_state *state)
  * labels that are in use alone).
  */
 
-static mask_t bg_nbrs(const mask_t *adj, mask_t set)
+/* out = the points that are joined to a point of the set (out is no set that is read) */
+static void bg_nbrs(word_t *out, const word_t *adj, int nw, const word_t *set)
 {
-    mask_t r = 0;
-    for (; set; set &= set - 1)
-        r |= adj[CTZ(set)];
-    return r;
+    int v;
+    set_clear(out, nw);
+    for (v = set_first(set, nw); v >= 0; v = set_next(set, nw, v + 1))
+        set_or(out, ROW(adj, nw, v), nw);
 }
 
-/* the points of "within" that are joined to the point "seed" (one bit) */
-static mask_t bg_comp(const mask_t *adj, mask_t within, mask_t seed)
+/* c = the points of "within" that are joined to the point "seed" (which is in
+ * it); scr is room for two sets */
+static void bg_comp(word_t *c, const word_t *adj, int nw, const word_t *within,
+                    int seed, word_t *scr)
 {
-    mask_t c = seed, front = seed;
-    while (front) {
-        mask_t nb = bg_nbrs(adj, front) & within & ~c;
-        c |= nb;
-        front = nb;
+    word_t *front = scr, *nb = scr + nw;
+
+    set_clear(c, nw);
+    set_add(c, seed);
+    set_clear(front, nw);
+    set_add(front, seed);
+    for (;;) {
+        bg_nbrs(nb, adj, nw, front);
+        set_and(nb, within, nw);
+        set_andnot(nb, c, nw);
+        if (set_empty(nb, nw))
+            break;
+        set_or(c, nb, nw);
+        set_copy(front, nb, nw);
     }
-    return c;
 }
 
-enum { MAXLAB = MAXM + 1 };            /* the points of H, and "unused" */
+/*
+ * The automorphisms of H (the ways to number its points again that keep its
+ * edges) are listed, as many as is worth it: a few are enough to prune
+ * with, and it is safe to know fewer of them (the search is only a little
+ * longer then).  For the labels that are in use the automorphisms that leave
+ * them alone decide which labels are the same; that is worked out when it is
+ * asked for, and kept.
+ */
+#define AUTO_MAX 20000                 /* the most automorphisms that are kept */
+#define AUTO_STEPS 2000000L            /* the most steps to look for them */
+
+struct repent {
+    word_t *key;                       /* the labels in use: kw words, or NULL if the entry is free */
+    int *val;                          /* for every label the first one that is like it */
+};
 
 struct msolver {
     int k;                             /* points of the minor */
-    bgraph g;
-    mask_t hadj[MAXM];
-    int nhe, hea[MAXM * MAXM], heb[MAXM * MAXM];   /* the edges of H */
+    int n, nw, kw;
+    const bgraph *g;
+    const word_t *adj;                 /* the edges of g */
+    const word_t *alive;               /* its points */
+    word_t *hadj;                      /* the edges of H: k sets of kw words */
+    int nhe;                           /* the edges of H as pairs */
+    int *hea, *heb;
     bool hconnected;
-    int hdeg[MAXM];
-    unsigned char rep[1 << MAXM][MAXM];  /* the first label that is like the label, given those that are in use */
+    int *hdeg;
+    int nauto;
+    int *autos;                        /* nauto permutations of k labels, one after the other */
+    struct repent *reps;
+    int nreps, repcap;
     long nodes, limit;                 /* the nodes that were tried, and the most that are */
+    long work, work_limit;             /* the work that was done (see ms_nbrs), and the most that is */
     long run_end;                      /* the node at which this try is given up */
     bool limit_hit, cut;               /* ran into the limit; ran into the end of this try */
     unsigned rng;                      /* nonzero: break ties at random */
-    int lab[MAXB];                     /* the result: a label, or -1 */
+    int *lab;                          /* the result: a label, or -1 */
+    const int *prefer;                 /* NULL, or for every point the label to try first (k: unused) */
+    word_t *scr;                       /* room for the propagation */
+    unsigned char *pflags;             /* and what it knows of each label (k flags) */
+    word_t **lev;                      /* room for each level of the search */
+    int nlev;
+    int *tmpint;                       /* room for the search of the automorphisms */
 };
+
+#define HROW(S, i) ((S)->hadj + (size_t)(i) * (S)->kw)
 
 static unsigned ms_rand(struct msolver *S)
 {
@@ -633,223 +1171,517 @@ static unsigned ms_rand(struct msolver *S)
     return S->rng = x;
 }
 
-static void ms_autos(struct msolver *S, int *perm, int pos, unsigned used)
+static void ms_find_autos(struct msolver *S, int *perm, bool *used, int pos,
+                          long *steps, int *cap)
 {
-    int k = S->k, c, i, l;
+    int k = S->k, c, i;
 
     if (pos == k) {
-        unsigned fixed = 0, m;
-        for (i = 0; i < k; i++)
-            if (perm[i] == i)
-                fixed |= 1u << i;
-        for (m = 0; m < (1u << k); m++) {
-            if (m & ~fixed)
-                continue;
-            for (l = 0; l < k; l++)
-                if (perm[l] < S->rep[m][l])
-                    S->rep[m][l] = perm[l];
+        if (S->nauto >= *cap) {
+            if (*cap >= AUTO_MAX)
+                return;
+            *cap *= 2;
+            S->autos = sresize(S->autos, (size_t)*cap * k, int);
         }
+        memcpy(S->autos + (size_t)S->nauto * k, perm, (size_t)k * sizeof(int));
+        S->nauto++;
         return;
     }
     for (c = 0; c < k; c++) {
         bool ok = true;
-        if ((used >> c & 1) || S->hdeg[c] != S->hdeg[pos])
+        if (used[c] || S->hdeg[c] != S->hdeg[pos])
             continue;
+        if (*steps <= 0 || S->nauto >= AUTO_MAX)
+            return;
         for (i = 0; i < pos && ok; i++)
-            if ((S->hadj[pos] >> i & 1) != (S->hadj[c] >> perm[i] & 1))
+            if (set_has(HROW(S, pos), i) != set_has(HROW(S, c), perm[i]))
                 ok = false;
         if (!ok)
             continue;
+        (*steps)--;
         perm[pos] = c;
-        ms_autos(S, perm, pos + 1, used | (1u << c));
+        used[c] = true;
+        ms_find_autos(S, perm, used, pos + 1, steps, cap);
+        used[c] = false;
     }
 }
 
-static void ms_init(struct msolver *S, const bgraph *g, const mask_t *hadj,
+/* for the labels in use: for every label the first label that is like it (it
+ * is the smallest that an automorphism which leaves the labels in use alone
+ * makes of it) */
+static const int *ms_rep(struct msolver *S, const word_t *used)
+{
+    int k = S->k, kw = S->kw, a, l, i;
+    unsigned long long h = 1469598103934665603ULL;
+    struct repent *e;
+    int slot;
+
+    for (i = 0; i < kw; i++) {
+        h ^= (unsigned long long)used[i];
+        h *= 1099511628211ULL;
+    }
+    slot = (int)(h % (unsigned long long)S->repcap);
+    while (S->reps[slot].key) {
+        if (!memcmp(S->reps[slot].key, used, (size_t)kw * sizeof(word_t)))
+            return S->reps[slot].val;
+        if (++slot == S->repcap)
+            slot = 0;
+    }
+    if (2 * (S->nreps + 1) > S->repcap) {
+        /* a bigger table, and all the entries into it again */
+        struct repent *old = S->reps;
+        int oldcap = S->repcap, j;
+        S->repcap *= 2;
+        S->reps = snewn(S->repcap, struct repent);
+        for (j = 0; j < S->repcap; j++)
+            S->reps[j].key = NULL;
+        for (j = 0; j < oldcap; j++) {
+            unsigned long long hh = 1469598103934665603ULL;
+            int sl;
+            if (!old[j].key)
+                continue;
+            for (i = 0; i < kw; i++) {
+                hh ^= (unsigned long long)old[j].key[i];
+                hh *= 1099511628211ULL;
+            }
+            sl = (int)(hh % (unsigned long long)S->repcap);
+            while (S->reps[sl].key)
+                if (++sl == S->repcap)
+                    sl = 0;
+            S->reps[sl] = old[j];
+        }
+        sfree(old);
+        return ms_rep(S, used);
+    }
+    e = &S->reps[slot];
+    e->key = snewn(kw, word_t);
+    memcpy(e->key, used, (size_t)kw * sizeof(word_t));
+    e->val = snewn(k > 0 ? k : 1, int);
+    for (l = 0; l < k; l++)
+        e->val[l] = l;
+    S->work += (long)S->nauto * (k + 1);
+    for (a = 0; a < S->nauto; a++) {
+        const int *perm = S->autos + (size_t)a * k;
+        bool ok = true;
+        for (i = set_first(used, kw); i >= 0 && ok; i = set_next(used, kw, i + 1))
+            if (perm[i] != i)
+                ok = false;
+        if (!ok)
+            continue;
+        for (l = 0; l < k; l++)
+            if (perm[l] < e->val[l])
+                e->val[l] = perm[l];
+    }
+    S->nreps++;
+    return e->val;
+}
+
+/* The words that the propagation needs. */
+#define PS_COVER 0
+#define PS_MUST 1
+#define PS_UNUSED 2
+#define PS_BAD 3
+#define PS_ONE 4
+#define PS_FORCED 5
+#define PS_COMP 6
+#define PS_BFS 7                       /* two sets */
+#define PS_TWO 9
+#define PS_NBRS 10                     /* k sets for the points that are joined to the set of a label,
+                                        * and then k sets for the points that were settled on it */
+#define PS_SETS(k) (PS_NBRS + 2 * (k) + 1)
+
+/* What is known of a label while the sets are narrowed (so that what has not
+ * changed is not worked out again): */
+#define PF_NBRS 1                      /* the points joined to its set are not those of the set as it is */
+#define PF_EDGES 2                     /* its set has changed since its edges in H were looked at */
+#define PF_CONN 4                      /* its set has changed since it was looked at whether it is joined */
+#define PF_ALL 7
+
+/* Work is counted (in words that are handled), so that a search has a time that
+ * is as long for all sizes and does not depend on the machine. */
+static void ms_nbrs(struct msolver *S, word_t *out, const word_t *set)
+{
+    S->work += (long)S->nw * (set_count(set, S->nw) + 1);
+    bg_nbrs(out, S->adj, S->nw, set);
+}
+
+static void ms_comp(struct msolver *S, word_t *c, const word_t *within, int seed, word_t *scr)
+{
+    bg_comp(c, S->adj, S->nw, within, seed, scr);
+    S->work += (long)S->nw * (set_count(c, S->nw) + 2);
+}
+
+/* a (the label l) of the sets that are in M */
+#define MSET(M, nw, l) ((M) + (size_t)(l) * (nw))
+
+/* The sets of a level of the search: the "at least c masks" sets (k + 4 of them),
+ * the forced points (k), the sets of the next try (k + 1), three more, the labels
+ * in use (kw words) and two lists of k + 1 numbers. */
+static size_t ms_level_words(const struct msolver *S)
+{
+    size_t k = (size_t)S->k, nw = (size_t)S->nw;
+    return ((k + 4) + k + (k + 1) + 4) * nw + (size_t)S->kw +
+        (2 * (k + 1) * sizeof(int) + sizeof(int) + sizeof(word_t) - 1) / sizeof(word_t);
+}
+
+/* the first place at or after p that is right for an int (with words that are
+ * as wide as an int or wider it is p) */
+static int *ms_ints(word_t *p)
+{
+    uintptr_t a = (uintptr_t)p;
+    a = (a + sizeof(int) - 1) & ~(uintptr_t)(sizeof(int) - 1);
+    return (int *)a;
+}
+
+/* limit: the nodes of the search that are allowed in all */
+static void ms_init(struct msolver *S, const bgraph *g, const word_t *hadj,
                     int k, long limit)
 {
-    int i, j, l, perm[MAXM];
-    mask_t seen, m;
+    int i, j, kw = set_words(k), nw = g->nw, cap, nh = 0;
+    long steps;
+    int *perm;
+    bool *used;
+    word_t *seen, *nb;
 
     memset(S, 0, sizeof(*S));
     S->k = k;
-    S->g = *g;
+    S->n = g->n;
+    S->nw = nw;
+    S->kw = kw;
+    S->g = g;
+    S->adj = BG_ROWS(g);
+    S->alive = BG_ALIVE(g);
+    S->hadj = snewn((size_t)(k > 0 ? k : 1) * kw, word_t);
+    memcpy(S->hadj, hadj, (size_t)k * kw * sizeof(word_t));
+    S->hdeg = snewn(k > 0 ? k : 1, int);
     for (i = 0; i < k; i++) {
-        S->hadj[i] = hadj[i];
-        S->hdeg[i] = POPCOUNT(hadj[i]);
+        S->hdeg[i] = set_count(HROW(S, i), kw);
+        nh += S->hdeg[i];
+    }
+    S->hea = snewn(nh / 2 + 1, int);
+    S->heb = snewn(nh / 2 + 1, int);
+    for (i = 0; i < k; i++)
         for (j = i + 1; j < k; j++)
-            if (hadj[i] >> j & 1) {
+            if (set_has(HROW(S, i), j)) {
                 S->hea[S->nhe] = i;
                 S->heb[S->nhe++] = j;
             }
-    }
-    seen = k ? 1 : 0;
+    /* is H in one piece? */
+    seen = snewn(kw, word_t);
+    nb = snewn(kw, word_t);
+    set_clear(seen, kw);
+    if (k)
+        set_add(seen, 0);
     for (;;) {
-        mask_t nb = 0;
-        for (m = seen; m; m &= m - 1)
-            nb |= hadj[CTZ(m)];
-        if (!(nb & ~seen))
+        bool grew = false;
+        set_clear(nb, kw);
+        for (i = set_first(seen, kw); i >= 0; i = set_next(seen, kw, i + 1))
+            set_or(nb, HROW(S, i), kw);
+        for (i = 0; i < kw; i++)
+            if (nb[i] & (word_t)~seen[i])
+                grew = true;
+        if (!grew)
             break;
-        seen |= nb;
+        set_or(seen, nb, kw);
     }
-    S->hconnected = seen == (k >= 32 ? ~(mask_t)0 : ((mask_t)1 << k) - 1);
-    for (i = 0; i < (1 << k); i++)
-        for (l = 0; l < k; l++)
-            S->rep[i][l] = l;
-    ms_autos(S, perm, 0, 0);
+    set_fill(nb, k, kw);
+    S->hconnected = set_equal(seen, nb, kw);
+    sfree(seen);
+    sfree(nb);
+
+    /* its automorphisms */
+    cap = 16;
+    S->autos = snewn((size_t)cap * (k > 0 ? k : 1), int);
+    perm = snewn(k > 0 ? k : 1, int);
+    used = snewn(k > 0 ? k : 1, bool);
+    for (i = 0; i < k; i++)
+        used[i] = false;
+    steps = AUTO_STEPS;
+    ms_find_autos(S, perm, used, 0, &steps, &cap);
+    sfree(perm);
+    sfree(used);
+    S->repcap = 64;
+    S->reps = snewn(S->repcap, struct repent);
+    for (i = 0; i < S->repcap; i++)
+        S->reps[i].key = NULL;
+    S->nreps = 0;
+
     S->limit = limit;
+    S->work = 0;
+    S->work_limit = LONG_MAX;
+    S->lab = snewn(g->n > 0 ? g->n : 1, int);
+    S->scr = snewn((size_t)PS_SETS(k) * nw, word_t);
+    S->pflags = snewn(k > 0 ? k : 1, unsigned char);
+    S->nlev = g->n + 2;
+    S->lev = snewn(S->nlev, word_t *);
+    for (i = 0; i < S->nlev; i++)
+        S->lev[i] = NULL;
+}
+
+static void ms_free(struct msolver *S)
+{
+    int i;
+    for (i = 0; i < S->repcap; i++)
+        if (S->reps[i].key) {
+            sfree(S->reps[i].key);
+            sfree(S->reps[i].val);
+        }
+    sfree(S->reps);
+    for (i = 0; i < S->nlev; i++)
+        sfree(S->lev[i]);
+    sfree(S->lev);
+    sfree(S->pflags);
+    sfree(S->scr);
+    sfree(S->lab);
+    sfree(S->autos);
+    sfree(S->hea);
+    sfree(S->heb);
+    sfree(S->hdeg);
+    sfree(S->hadj);
+}
+
+/* two = the points that are in two or more of the k + 1 sets (one: that are in one or more) */
+static void ms_count2(const struct msolver *S, const word_t *M, word_t *one, word_t *two)
+{
+    int nw = S->nw, k = S->k, l, m;
+
+    set_clear(one, nw);
+    set_clear(two, nw);
+    for (l = 0; l <= k; l++) {
+        const word_t *Ml = MSET(M, nw, l);
+        for (m = 0; m < nw; m++) {
+            two[m] |= (word_t)(one[m] & Ml[m]);
+            one[m] |= Ml[m];
+        }
+    }
 }
 
 /*
- * Narrow the masks (M[l] for the label l < k, M[k] for "unused") as far as
+ * Narrow the sets (M[l] for the label l < k, M[k] for "unused") as far as
  * the rules above go.  Returns false if some point has no label left, or a
  * label no point, or the sets cannot be connected, or two cannot touch.
+ *
+ * The rules are used again and again until nothing changes.  What a rule
+ * has worked out for a label (the points that are joined to its set, that it
+ * is joined, that its edges in H are all right) is only worked out again when
+ * the set of the label has changed, which is all that makes a difference.
  */
-static bool ms_propagate(const struct msolver *S, mask_t *M)
+static bool ms_propagate(struct msolver *S, word_t *M)
 {
-    const mask_t *adj = S->g.adj;
-    int k = S->k, l, j, e;
-    bool changed;
+    int nw = S->nw, k = S->k, l, e;
+    word_t *sc = S->scr;
+    word_t *cover = sc + PS_COVER * nw, *must_use = sc + PS_MUST * nw;
+    word_t *unused_for_sure = sc + PS_UNUSED * nw, *bad = sc + PS_BAD * nw;
+    word_t *one = sc + PS_ONE * nw, *two = sc + PS_TWO * nw, *forced = sc + PS_FORCED * nw;
+    word_t *comp = sc + PS_COMP * nw, *bfs = sc + PS_BFS * nw;
+    word_t *nbrs = sc + PS_NBRS * nw;
+    word_t *prevf = nbrs + (size_t)k * nw;
+    unsigned char *fl = S->pflags;
+    bool changed, two_stale;
 
+    for (l = 0; l < k; l++)
+        fl[l] = PF_ALL;
     do {
-        mask_t cover = 0, must_use, unused_for_sure, bad;
-
         changed = false;
+        S->work += (long)nw * (4 * (long)k + 16);
+        set_clear(cover, nw);
         for (l = 0; l <= k; l++)
-            cover |= M[l];
-        if (S->g.alive & ~cover)
+            set_or(cover, MSET(M, nw, l), nw);
+        if (!set_subset(S->alive, cover, nw))
             return false;
 
         /* a piece of the graph is used as a whole, or not at all */
-        must_use = S->g.alive & ~M[k];
-        bad = bg_nbrs(adj, must_use) & M[k];
-        if (bad) {
-            M[k] &= ~bad;
+        set_copy(must_use, S->alive, nw);
+        set_andnot(must_use, MSET(M, nw, k), nw);
+        ms_nbrs(S, bad, must_use);
+        set_and(bad, MSET(M, nw, k), nw);
+        if (!set_empty(bad, nw)) {
+            set_andnot(MSET(M, nw, k), bad, nw);
             changed = true;
         }
-        unused_for_sure = M[k];
+        set_copy(unused_for_sure, MSET(M, nw, k), nw);
         for (l = 0; l < k; l++)
-            unused_for_sure &= ~M[l];
-        bad = bg_nbrs(adj, unused_for_sure);
+            set_andnot(unused_for_sure, MSET(M, nw, l), nw);
+        ms_nbrs(S, bad, unused_for_sure);
         for (l = 0; l < k; l++)
-            if (M[l] & bad) {
-                M[l] &= ~bad;
+            if (set_meet(MSET(M, nw, l), bad, nw)) {
+                set_andnot(MSET(M, nw, l), bad, nw);
+                fl[l] = PF_ALL;
                 changed = true;
             }
 
-        /* the points that have to get a label l must be joined */
+        /* the points that have to get a label l must be joined (the points
+         * that only the label l can get are those that are in no other set:
+         * of two or more sets is "two") */
+        two_stale = true;
         for (l = 0; l < k; l++) {
-            mask_t others = 0, forced;
-            if (!M[l])
+            word_t *Ml = MSET(M, nw, l);
+            if (set_empty(Ml, nw))
                 return false;
-            for (j = 0; j <= k; j++)
-                if (j != l)
-                    others |= M[j];
-            forced = M[l] & ~others;
-            if (forced) {
-                mask_t comp = bg_comp(adj, M[l], forced & -forced);
-                if (forced & ~comp)
-                    return false;
-                if (comp != M[l]) {
-                    M[l] = comp;
-                    changed = true;
-                }
+            if (two_stale) {
+                ms_count2(S, M, one, two);
+                two_stale = false;
+            }
+            set_copy(forced, Ml, nw);
+            set_andnot(forced, two, nw);
+            if (set_empty(forced, nw))
+                continue;
+            if (!(fl[l] & PF_CONN) && set_equal(forced, prevf + (size_t)l * nw, nw))
+                continue;
+            ms_comp(S, comp, Ml, set_first(forced, nw), bfs);
+            if (!set_subset(forced, comp, nw))
+                return false;
+            if (!set_equal(comp, Ml, nw)) {
+                set_copy(Ml, comp, nw);
+                fl[l] = PF_ALL;
+                changed = true;
+                two_stale = true;
+            } else {
+                set_copy(prevf + (size_t)l * nw, forced, nw);
+                fl[l] &= (unsigned char)~PF_CONN;
             }
         }
 
         /* the sets of two points that are joined in H have to touch */
-        for (e = 0; e < S->nhe; e++)
-            if (!(bg_nbrs(adj, M[S->hea[e]]) & M[S->heb[e]]))
+        for (e = 0; e < S->nhe; e++) {
+            int a = S->hea[e], b = S->heb[e];
+            if (!((fl[a] | fl[b]) & PF_EDGES))
+                continue;
+            if (fl[a] & PF_NBRS) {
+                ms_nbrs(S, nbrs + (size_t)a * nw, MSET(M, nw, a));
+                fl[a] &= (unsigned char)~PF_NBRS;
+            }
+            if (!set_meet(nbrs + (size_t)a * nw, MSET(M, nw, b), nw))
                 return false;
+        }
+        for (l = 0; l < k; l++)
+            fl[l] &= (unsigned char)~PF_EDGES;
     } while (changed);
     return true;
 }
 
 /* How the labels are tried on a point: the number is the order. */
-static bool ms_search(struct msolver *S, const mask_t *M)
+static bool ms_search(struct msolver *S, int depth, const word_t *M)
 {
-    const mask_t *adj = S->g.adj;
-    int k = S->k, c, l, j, v, nc, i, bests, score;
-    mask_t ge[MAXLAB + 3], open, cand, det, used = 0, forced[MAXM], m, M2[MAXLAB];
-    int cl[MAXLAB], cs[MAXLAB];
+    const word_t *adj = S->adj;
+    int nw = S->nw, kw = S->kw, k = S->k, c, l, j, v, nc, i;
+    long bests, score, mult;
+    word_t *B, *ge, *forced, *M2, *others, *open, *cand, *det, *used;
+    int *cl, *cs;
+    const int *rep;
+    int m;
 
-    if (S->nodes >= S->limit) {
+    if (S->nodes >= S->limit || S->work >= S->work_limit) {
         S->limit_hit = true;
         return false;
     }
-    if (S->nodes >= S->run_end) {
+    if (S->nodes >= S->run_end || depth >= S->nlev) {
         S->cut = true;
         return false;
     }
     S->nodes++;
+    S->work += (long)nw * ((long)k * k / 2 + 8 * (long)k + 40);
 
-    /* ge[c]: the points that are in at least c of the masks */
-    for (c = 0; c < MAXLAB + 3; c++)
-        ge[c] = 0;
+    if (!S->lev[depth])
+        S->lev[depth] = snewn(ms_level_words(S), word_t);
+    B = S->lev[depth];
+    ge = B;                                    /* k + 4 sets */
+    forced = ge + (size_t)(k + 4) * nw;        /* k sets */
+    M2 = forced + (size_t)k * nw;              /* k + 1 sets */
+    others = M2 + (size_t)(k + 1) * nw;
+    open = others + nw;
+    cand = open + nw;
+    det = cand + nw;
+    used = det + nw;                           /* kw words */
+    cl = ms_ints(used + kw);                   /* k + 1 numbers, and k + 1 more */
+    cs = cl + (k + 1);
+
+    /* ge[c]: the points that are in at least c of the sets */
+    for (c = 0; c < k + 4; c++)
+        set_clear(ge + (size_t)c * nw, nw);
     for (l = 0; l <= k; l++) {
-        for (c = k + 1; c >= 2; c--)
-            ge[c] |= ge[c - 1] & M[l];
-        ge[1] |= M[l];
+        const word_t *Ml = MSET(M, nw, l);
+        for (c = l + 1 < k + 1 ? l + 1 : k + 1; c >= 2; c--) {
+            word_t *gc = ge + (size_t)c * nw;
+            const word_t *gp = ge + (size_t)(c - 1) * nw;
+            for (m = 0; m < nw; m++)
+                gc[m] |= gp[m] & Ml[m];
+        }
+        set_or(ge + nw, Ml, nw);
     }
-    open = ge[2];
-    if (!open) {
-        for (v = 0; v < MAXB; v++)
+    set_copy(open, ge + (size_t)2 * nw, nw);
+    if (set_empty(open, nw)) {
+        for (v = 0; v < S->n; v++)
             S->lab[v] = -1;
-        for (l = 0; l < k; l++)
-            for (m = M[l]; m; m &= m - 1)
-                S->lab[CTZ(m)] = l;
+        for (l = 0; l < k; l++) {
+            const word_t *Ml = MSET(M, nw, l);
+            for (v = set_first(Ml, nw); v >= 0; v = set_next(Ml, nw, v + 1))
+                S->lab[v] = l;
+        }
         return true;
     }
 
+    /* the labels that have a point that can only get that label */
+    set_clear(used, kw);
     for (l = 0; l < k; l++) {
-        mask_t others = 0;
-        for (j = 0; j <= k; j++)
-            if (j != l)
-                others |= M[j];
-        forced[l] = M[l] & ~others;
-        if (forced[l])
-            used |= 1u << l;
+        word_t *fl = forced + (size_t)l * nw;
+        set_copy(fl, MSET(M, nw, l), nw);
+        set_andnot(fl, open, nw);
+        if (!set_empty(fl, nw))
+            set_add(used, l);
     }
 
     /* the open point with the fewest labels, and of those the one with the
      * most points that are settled next to it */
-    for (c = 2; c <= k + 1; c++)
-        if (ge[c] & ~ge[c + 1])
+    for (c = 2; c <= k + 1; c++) {
+        const word_t *gc = ge + (size_t)c * nw, *gn = ge + (size_t)(c + 1) * nw;
+        bool any = false;
+        for (m = 0; m < nw; m++)
+            if (gc[m] & (word_t)~gn[m])
+                any = true;
+        if (any)
             break;
-    cand = ge[c] & ~ge[c + 1];
-    det = S->g.alive & ~open;
+    }
+    set_copy(cand, ge + (size_t)c * nw, nw);
+    set_andnot(cand, ge + (size_t)(c + 1) * nw, nw);
+    set_copy(det, S->alive, nw);
+    set_andnot(det, open, nw);
     v = -1;
     bests = -1;
-    for (m = cand; m; m &= m - 1) {
-        int u = CTZ(m);
-        score = POPCOUNT(adj[u] & det) * 32 + POPCOUNT(adj[u]);
+    mult = S->n < 32 ? 32 : (long)S->n + 1;
+    for (i = set_first(cand, nw); i >= 0; i = set_next(cand, nw, i + 1)) {
+        const word_t *ai = ROW(adj, nw, i);
+        score = set_count_and(ai, det, nw) * mult + set_count(ai, nw);
         if (S->rng)
-            score = score * 8 + (int)(ms_rand(S) & 7);
+            score = score * 8 + (long)(ms_rand(S) & 7);
         if (score > bests) {
             bests = score;
-            v = u;
+            v = i;
         }
     }
 
     /* the labels to try */
+    rep = ms_rep(S, used);
     nc = 0;
     for (l = 0; l < k; l++) {
-        if (!(M[l] >> v & 1))
+        if (!set_has(MSET(M, nw, l), v))
             continue;
-        if (!(used >> l & 1) && S->rep[used][l] != l)
+        if (!set_has(used, l) && rep[l] != l)
             continue;
         cl[nc] = l;
-        if (used >> l & 1) {
-            int nbc = POPCOUNT(adj[v] & forced[l]);
+        if (set_has(used, l)) {
+            int nbc = set_count_and(ROW(adj, nw, v), forced + (size_t)l * nw, nw);
             cs[nc] = nbc ? 1000 + nbc : 1;
         } else {
             cs[nc] = 500;
         }
+        if (S->prefer && S->prefer[v] == l)
+            cs[nc] += 100000;
         nc++;
     }
-    if (M[k] >> v & 1) {
+    if (set_has(MSET(M, nw, k), v)) {
         cl[nc] = k;
-        cs[nc] = 0;
+        cs[nc] = S->prefer && S->prefer[v] == k ? 100000 : 0;
         nc++;
     }
     for (i = 1; i < nc; i++) {         /* insertion sort, best first */
@@ -863,9 +1695,13 @@ static bool ms_search(struct msolver *S, const mask_t *M)
     }
 
     for (i = 0; i < nc; i++) {
-        for (j = 0; j <= k; j++)
-            M2[j] = j == cl[i] ? M[j] : M[j] & ~((mask_t)1 << v);
-        if (ms_propagate(S, M2) && ms_search(S, M2))
+        for (j = 0; j <= k; j++) {
+            word_t *dst = MSET(M2, nw, j);
+            set_copy(dst, MSET(M, nw, j), nw);
+            if (j != cl[i])
+                set_del(dst, v);
+        }
+        if (ms_propagate(S, M2) && ms_search(S, depth + 1, M2))
             return true;
         if (S->limit_hit || S->cut)
             return false;
@@ -877,56 +1713,78 @@ static bool ms_search(struct msolver *S, const mask_t *M)
  * (S->cut or S->limit_hit tell why) */
 static int ms_solve_once(struct msolver *S)
 {
-    int k = S->k, i, nc = 0, hedges = S->nhe;
-    mask_t M[MAXLAB], rest, comps[MAXB];
-    int csize[MAXB];
+    int k = S->k, nw = S->nw, i, nc = 0, hedges = S->nhe, ret = 0, l;
+    word_t *M = snewn((size_t)(k + 1) * nw, word_t);
+    word_t *rest = snewn(nw, word_t), *comp = snewn(nw, word_t), *bfs = snewn(2 * (size_t)nw, word_t);
+    word_t *comps = NULL;
+    int *csize = NULL, v;
 
-    if (POPCOUNT(S->g.alive) < k || bg_edges(&S->g) < hedges)
-        return 0;
+    if (bg_points(S->g) < k || bg_edges(S->g) < hedges) {
+        ret = 0;
+        goto done;
+    }
 
     if (S->hconnected) {
         /* all of the minor is in one piece of the graph: try the pieces,
          * the biggest first */
-        for (rest = S->g.alive; rest; ) {
-            mask_t comp = bg_comp(S->g.adj, S->g.alive, rest & -rest), m;
-            int edges = 0;
-            rest &= ~comp;
-            for (m = comp; m; m &= m - 1)
-                edges += POPCOUNT(S->g.adj[CTZ(m)]);
-            if (POPCOUNT(comp) >= k && edges / 2 >= hedges) {
-                comps[nc] = comp;
-                csize[nc++] = POPCOUNT(comp);
+        comps = snewn((size_t)(S->n / (k > 0 ? k : 1) + 1) * nw, word_t);
+        csize = snewn(S->n / (k > 0 ? k : 1) + 1, int);
+        set_copy(rest, S->alive, nw);
+        while (!set_empty(rest, nw)) {
+            int edges = 0, size;
+            bg_comp(comp, S->adj, nw, S->alive, set_first(rest, nw), bfs);
+            set_andnot(rest, comp, nw);
+            for (v = set_first(comp, nw); v >= 0; v = set_next(comp, nw, v + 1))
+                edges += set_count(ROW(S->adj, nw, v), nw);
+            size = set_count(comp, nw);
+            if (size >= k && edges / 2 >= hedges) {
+                set_copy(comps + (size_t)nc * nw, comp, nw);
+                csize[nc++] = size;
             }
         }
         for (i = 1; i < nc; i++) {
-            mask_t tc = comps[i];
             int ts = csize[i], j;
+            word_t *tc = snewn(nw, word_t);
+            set_copy(tc, comps + (size_t)i * nw, nw);
             for (j = i - 1; j >= 0 && csize[j] < ts; j--) {
-                comps[j + 1] = comps[j];
+                set_copy(comps + (size_t)(j + 1) * nw, comps + (size_t)j * nw, nw);
                 csize[j + 1] = csize[j];
             }
-            comps[j + 1] = tc;
+            set_copy(comps + (size_t)(j + 1) * nw, tc, nw);
             csize[j + 1] = ts;
+            sfree(tc);
         }
         for (i = 0; i < nc; i++) {
-            int l;
             for (l = 0; l < k; l++)
-                M[l] = comps[i];
-            M[k] = S->g.alive & ~comps[i];
-            if (ms_propagate(S, M) && ms_search(S, M))
-                return 1;
-            if (S->limit_hit || S->cut)
-                return -1;
+                set_copy(MSET(M, nw, l), comps + (size_t)i * nw, nw);
+            set_copy(MSET(M, nw, k), S->alive, nw);
+            set_andnot(MSET(M, nw, k), comps + (size_t)i * nw, nw);
+            if (ms_propagate(S, M) && ms_search(S, 0, M)) {
+                ret = 1;
+                goto done;
+            }
+            if (S->limit_hit || S->cut) {
+                ret = -1;
+                goto done;
+            }
         }
-        return 0;
+        ret = 0;
     } else {
-        int l;
         for (l = 0; l <= k; l++)
-            M[l] = S->g.alive;
-        if (ms_propagate(S, M) && ms_search(S, M))
-            return 1;
-        return S->limit_hit || S->cut ? -1 : 0;
+            set_copy(MSET(M, nw, l), S->alive, nw);
+        if (ms_propagate(S, M) && ms_search(S, 0, M))
+            ret = 1;
+        else
+            ret = S->limit_hit || S->cut ? -1 : 0;
     }
+  done:
+    sfree(M);
+    sfree(rest);
+    sfree(comp);
+    sfree(bfs);
+    sfree(comps);
+    sfree(csize);
+    return ret;
 }
 
 /*
@@ -959,27 +1817,45 @@ static int ms_solve(struct msolver *S)
 }
 
 /* Is lab[] (a label for each point of g, or -1) a way to the minor? */
-static bool model_valid(const bgraph *g, const mask_t *hadj, int k, const int *lab)
+static bool model_valid(const bgraph *g, const word_t *hadj, int k, const int *lab)
 {
-    mask_t part[MAXM] = { 0 };
-    int v, i, j;
+    int nw = g->nw, kw = set_words(k), v, i, j;
+    word_t *part = snewn((size_t)(k > 0 ? k : 1) * nw, word_t);
+    word_t *comp = snewn(nw, word_t), *nb = snewn(nw, word_t);
+    word_t *bfs = snewn(2 * (size_t)nw, word_t);
+    bool ok = true;
 
-    for (v = 0; v < MAXB; v++) {
-        if (!(g->alive >> v & 1))
-            continue;
+    memset(part, 0, (size_t)(k > 0 ? k : 1) * nw * sizeof(word_t));
+    for (v = set_first(BG_ALIVE(g), nw); v >= 0 && ok;
+         v = set_next(BG_ALIVE(g), nw, v + 1)) {
         if (lab[v] >= k)
-            return false;
-        if (lab[v] >= 0)
-            part[lab[v]] |= (mask_t)1 << v;
+            ok = false;
+        else if (lab[v] >= 0)
+            set_add(ROW(part, nw, lab[v]), v);
     }
-    for (i = 0; i < k; i++) {
-        if (!part[i] || bg_comp(g->adj, part[i], part[i] & -part[i]) != part[i])
-            return false;
+    for (i = 0; i < k && ok; i++) {
+        word_t *pi = ROW(part, nw, i);
+        if (set_empty(pi, nw)) {
+            ok = false;
+            break;
+        }
+        bg_comp(comp, BG_ROWS(g), nw, pi, set_first(pi, nw), bfs);
+        if (!set_equal(comp, pi, nw)) {
+            ok = false;
+            break;
+        }
+        bg_nbrs(nb, BG_ROWS(g), nw, pi);
         for (j = i + 1; j < k; j++)
-            if ((hadj[i] >> j & 1) && !(bg_nbrs(g->adj, part[i]) & part[j]))
-                return false;
+            if (set_has(ROW(hadj, kw, i), j) && !set_meet(nb, ROW(part, nw, j), nw)) {
+                ok = false;
+                break;
+            }
     }
-    return true;
+    sfree(part);
+    sfree(comp);
+    sfree(nb);
+    sfree(bfs);
+    return ok;
 }
 
 /*
@@ -989,97 +1865,139 @@ static bool model_valid(const bgraph *g, const mask_t *hadj, int k, const int *l
  * minor does not have are deleted.
  */
 
-enum { MAXSTEPS = 96 };
-
 struct plan {
-    int n;
-    char kind[MAXSTEPS];               /* 'v' delete a point, 'c' contract, 'e' delete an edge */
-    int a[MAXSTEPS], b[MAXSTEPS];
-    int root[MAXM];                    /* the point that is left of each set */
+    int n, cap;
+    char *kind;                        /* 'v' delete a point, 'c' contract, 'e' delete an edge */
+    int *a, *b;
+    int *root;                         /* the point that is left of each set */
 };
 
 /* Give up the points that no set needs. */
-static void prune_model(const bgraph *g, const mask_t *hadj, int k, int *lab)
+static void prune_model(const bgraph *g, const word_t *hadj, int k, int *lab)
 {
+    int nw = g->nw, kw = set_words(k), n = g->n;
+    word_t *part = snewn((size_t)(k > 0 ? k : 1) * nw, word_t);
+    word_t *rest = snewn(nw, word_t), *comp = snewn(nw, word_t), *nb = snewn(nw, word_t);
+    word_t *bfs = snewn(2 * (size_t)nw, word_t);
     bool progress;
+    int v;
+
+    memset(part, 0, (size_t)(k > 0 ? k : 1) * nw * sizeof(word_t));
+    for (v = 0; v < n; v++)
+        if (set_has(BG_ALIVE(g), v) && lab[v] >= 0)
+            set_add(ROW(part, nw, lab[v]), v);
     do {
-        int v, j;
+        int j;
         progress = false;
-        for (v = MAXB - 1; v >= 0; v--) {
-            mask_t part = 0, rest;
-            int l = lab[v], i;
+        for (v = n - 1; v >= 0; v--) {
+            int l = lab[v];
             bool ok = true;
-            if (!(g->alive >> v & 1) || l < 0)
+            if (!set_has(BG_ALIVE(g), v) || l < 0)
                 continue;
-            for (i = 0; i < MAXB; i++)
-                if ((g->alive >> i & 1) && lab[i] == l)
-                    part |= (mask_t)1 << i;
-            rest = part & ~((mask_t)1 << v);
-            if (!rest || bg_comp(g->adj, rest, rest & -rest) != rest)
+            set_copy(rest, ROW(part, nw, l), nw);
+            set_del(rest, v);
+            if (set_empty(rest, nw))
                 continue;
+            bg_comp(comp, BG_ROWS(g), nw, rest, set_first(rest, nw), bfs);
+            if (!set_equal(comp, rest, nw))
+                continue;
+            bg_nbrs(nb, BG_ROWS(g), nw, rest);
             for (j = 0; j < k && ok; j++) {
-                mask_t pj = 0;
-                if (j == l || !(hadj[l] >> j & 1))
+                if (j == l || !set_has(ROW(hadj, kw, l), j))
                     continue;
-                for (i = 0; i < MAXB; i++)
-                    if ((g->alive >> i & 1) && lab[i] == j)
-                        pj |= (mask_t)1 << i;
-                if (!(bg_nbrs(g->adj, rest) & pj))
+                if (!set_meet(nb, ROW(part, nw, j), nw))
                     ok = false;
             }
             if (ok) {
+                set_del(ROW(part, nw, l), v);
                 lab[v] = -1;
                 progress = true;
             }
         }
     } while (progress);
+    sfree(part);
+    sfree(rest);
+    sfree(comp);
+    sfree(nb);
+    sfree(bfs);
 }
 
-static bool make_plan(const bgraph *g, const mask_t *hadj, int k, int *lab,
+static void plan_free(struct plan *pl)
+{
+    sfree(pl->kind);
+    sfree(pl->a);
+    sfree(pl->b);
+    sfree(pl->root);
+}
+
+static bool make_plan(const bgraph *g, const word_t *hadj, int k, int *lab,
                       struct plan *pl)
 {
-    bgraph sim = *g;
+    bgraph sim;
+    int n = g->n, nw = g->nw, kw = set_words(k);
     int v, l, i, j;
+    word_t *part = snewn(nw, word_t), *seen = snewn(nw, word_t), *nb = snewn(nw, word_t);
+    word_t *roots = snewn(nw, word_t);
+    int *order = snewn(n > 0 ? n : 1, int), *parent = snewn(n > 0 ? n : 1, int);
+    bool ok = false;
 
-    prune_model(g, hadj, k, lab);
+    /* the steps that there can be: points to delete, edges to contract, and
+     * edges between the sets to delete */
     pl->n = 0;
-    for (v = 0; v < MAXB; v++)
-        if ((g->alive >> v & 1) && lab[v] < 0) {
+    pl->cap = 2 * n + (int)((long)k * (k - 1) / 2) + 8;
+    pl->kind = snewn(pl->cap, char);
+    pl->a = snewn(pl->cap, int);
+    pl->b = snewn(pl->cap, int);
+    pl->root = snewn(k > 0 ? k : 1, int);
+
+    bg_dup(&sim, g);
+    prune_model(g, hadj, k, lab);
+    for (v = 0; v < n; v++)
+        if (set_has(BG_ALIVE(g), v) && lab[v] < 0) {
             pl->kind[pl->n] = 'v';
             pl->a[pl->n] = v;
             pl->b[pl->n++] = -1;
             bg_delete_vertex(&sim, v);
         }
     for (l = 0; l < k; l++) {
-        mask_t part = 0, seen;
-        int order[MAXB], parent[MAXB], no = 0, root = -1, best = -1;
-        for (v = 0; v < MAXB; v++)
-            if ((g->alive >> v & 1) && lab[v] == l)
-                part |= (mask_t)1 << v;
-        if (!part)
-            return false;
-        for (v = 0; v < MAXB; v++)           /* the root: the point with most edges */
-            if ((part >> v & 1) && POPCOUNT(g->adj[v]) > best) {
-                best = POPCOUNT(g->adj[v]);
+        int no = 0, root = -1, best = -1;
+        set_clear(part, nw);
+        for (v = 0; v < n; v++)
+            if (set_has(BG_ALIVE(g), v) && lab[v] == l)
+                set_add(part, v);
+        if (set_empty(part, nw))
+            goto done;
+        for (v = set_first(part, nw); v >= 0; v = set_next(part, nw, v + 1)) {
+            /* the root: the point with most edges */
+            int d = set_count(BG_ADJ(g, v), nw);
+            if (d > best) {
+                best = d;
                 root = v;
             }
+        }
         pl->root[l] = root;
         order[no] = root;
         parent[no++] = -1;
-        seen = (mask_t)1 << root;
+        set_clear(seen, nw);
+        set_add(seen, root);
         for (i = 0; i < no; i++) {
-            mask_t nb = g->adj[order[i]] & part & ~seen;
-            for (; nb; nb &= nb - 1) {
-                order[no] = CTZ(nb);
+            const word_t *ai = BG_ADJ(g, order[i]);
+            int w;
+            set_copy(nb, ai, nw);
+            set_and(nb, part, nw);
+            set_andnot(nb, seen, nw);
+            for (w = set_first(nb, nw); w >= 0; w = set_next(nb, nw, w + 1)) {
+                order[no] = w;
                 parent[no++] = order[i];
             }
-            seen |= g->adj[order[i]] & part;
+            for (w = 0; w < nw; w++)
+                seen[w] |= ai[w] & part[w];
         }
-        if (seen != part || no != POPCOUNT(part))
-            return false;
+        if (!set_equal(seen, part, nw) || no != set_count(part, nw))
+            goto done;
         for (i = no - 1; i >= 1; i--) {
-            if (pl->n >= MAXSTEPS)
-                return false;
+            if (pl->n >= pl->cap)
+                goto done;
             pl->kind[pl->n] = 'c';
             pl->a[pl->n] = parent[i];     /* stays */
             pl->b[pl->n++] = order[i];    /* goes into it */
@@ -1088,10 +2006,10 @@ static bool make_plan(const bgraph *g, const mask_t *hadj, int k, int *lab,
     }
     for (i = 0; i < k; i++)
         for (j = i + 1; j < k; j++) {
-            bool has = sim.adj[pl->root[i]] >> pl->root[j] & 1;
-            if (has && !(hadj[i] >> j & 1)) {
-                if (pl->n >= MAXSTEPS)
-                    return false;
+            bool has = set_has(BG_ADJ(&sim, pl->root[i]), pl->root[j]);
+            if (has && !set_has(ROW(hadj, kw, i), j)) {
+                if (pl->n >= pl->cap)
+                    goto done;
                 pl->kind[pl->n] = 'e';
                 pl->a[pl->n] = pl->root[i];
                 pl->b[pl->n++] = pl->root[j];
@@ -1099,18 +2017,26 @@ static bool make_plan(const bgraph *g, const mask_t *hadj, int k, int *lab,
             }
         }
     /* did that work? */
-    {
-        mask_t roots = 0;
-        for (i = 0; i < k; i++)
-            roots |= (mask_t)1 << pl->root[i];
-        if (sim.alive != roots)
-            return false;
-        for (i = 0; i < k; i++)
-            for (j = i + 1; j < k; j++)
-                if ((sim.adj[pl->root[i]] >> pl->root[j] & 1) != (hadj[i] >> j & 1))
-                    return false;
-    }
-    return true;
+    set_clear(roots, nw);
+    for (i = 0; i < k; i++)
+        set_add(roots, pl->root[i]);
+    if (!set_equal(BG_ALIVE(&sim), roots, nw))
+        goto done;
+    for (i = 0; i < k; i++)
+        for (j = i + 1; j < k; j++)
+            if (set_has(BG_ADJ(&sim, pl->root[i]), pl->root[j]) !=
+                set_has(ROW(hadj, kw, i), j))
+                goto done;
+    ok = true;
+  done:
+    bg_free(&sim);
+    sfree(part);
+    sfree(seen);
+    sfree(nb);
+    sfree(roots);
+    sfree(order);
+    sfree(parent);
+    return ok;
 }
 
 /* ----------------------------------------------------------------------
@@ -1639,10 +2565,13 @@ static char *generate_once(const game_params *params, random_state *rs)
     tmp2 = (coord_lim - COORDMARGIN) * COORDUNIT;
     for (i = 0; i < n_min; i++)
     {
+        /* (a minor of one point has no neighbour: only the border counts) */
+        long half = n_min > 1 ?
+            ((long) squarert(square(pts_min[1].x - pts_min[0].x) + square(pts_min[1].y
+                            - pts_min[0].y)) / 2) : LONG_MAX;
         pt = pts_min + i;
         radii[i] = min(min(min(pt->x - tmp, pt->y - tmp), min(tmp2 - pt->x, tmp2 - pt->y)),
-                        ((long) squarert(square(pts_min[1].x - pts_min[0].x) + square(pts_min[1].y
-                            - pts_min[0].y)) / 2)) - (SUBGRAPH_DISTANCE / 2);
+                        half) - (SUBGRAPH_DISTANCE / 2);
         
     }
     
@@ -1653,8 +2582,10 @@ static char *generate_once(const game_params *params, random_state *rs)
     pts_base = snewn(n_base, point);
     for (i = 0; i < n_min; i++)
     {
-        double rotation = (double) random_upto(rs, (100.0 * 2.0 * PI)
-                            / (double) subsizes[i]) / 100.0;
+        /* (a piece of more than 628 points has no room to be turned by hundredths of a radian) */
+        double turns = (100.0 * 2.0 * PI) / (double) subsizes[i];
+        double rotation = turns >= 1.0 ?
+            (double) random_upto(rs, (unsigned long) turns) / 100.0 : 0.0;
         double* angles;
         tmp = subsizes[i] * SUBGRAPH_POINTENTROPY;
         angles = snewn(tmp, double);
@@ -1849,8 +2780,8 @@ static char *generate_once(const game_params *params, random_state *rs)
     int off = 0;
     long count_min = count234(edges_min_234);
     long count_base = count234(edges_base_234);
-    edge* edges_min = snewn(count_min, edge);
-    edge* edges_base = snewn(count_base, edge);
+    edge* edges_min = snewn(count_min + 1, edge);
+    edge* edges_base = snewn(count_base + 1, edge);
 
     /*
      * Calculate the length of the game description. It contains information about
@@ -1877,6 +2808,8 @@ static char *generate_once(const game_params *params, random_state *rs)
         edges_min[i] = *e;
         len += (sprintf(buf, "%d-%d", e->src, e->tgt) + 1);
     }
+    if (count_min == 0)
+        len++;
     for (i = 0; i < n_base; i++)
     {
         pt = pts_base + i;
@@ -1888,6 +2821,8 @@ static char *generate_once(const game_params *params, random_state *rs)
         edges_base[i] = *e;
         len += (sprintf(buf, "%d-%d", e->src, e->tgt) + 1);
     }
+    if (count_base == 0)
+        len++;
     for (i = 0; i < n_min; i++)
     {
         vx = vtcs_min + i;
@@ -1921,8 +2856,15 @@ static char *generate_once(const game_params *params, random_state *rs)
         off += sprintf(ret + off, "%d-%d%s",e->src, e->tgt, sep);
     }
     sep = ";";
-    e = edges_min + count_min - 1;
-    off += sprintf(ret + off, "%d-%d%s", e->src, e->tgt, sep);
+    if (count_min == 0)
+    {
+        off += sprintf(ret + off, ";");
+    }
+    else
+    {
+        e = edges_min + count_min - 1;
+        off += sprintf(ret + off, "%d-%d%s", e->src, e->tgt, sep);
+    }
     sep = ",";
     for (i = 0; i < n_base - 1; i++)
     {
@@ -1941,8 +2883,15 @@ static char *generate_once(const game_params *params, random_state *rs)
         off += sprintf(ret + off, "%d-%d%s", e->src, e->tgt, sep);
     }
     sep = ";";
-    e = edges_base + count_base - 1;
-    off += sprintf(ret + off, "%d-%d%s", e->src, e->tgt, sep);
+    if (count_base == 0)
+    {
+        off += sprintf(ret + off, ";");
+    }
+    else
+    {
+        e = edges_base + count_base - 1;
+        off += sprintf(ret + off, "%d-%d%s", e->src, e->tgt, sep);
+    }
     sep = ",";
     for (i = 0; i < n_min - 1; i++)
     {
@@ -1977,18 +2926,29 @@ static char *generate_once(const game_params *params, random_state *rs)
  * random); then the solver has to be asked, and if it can say that there is no
  * solution the game is not used.
  */
-#define GEN_ATTEMPTS 60
+#define GEN_ATTEMPTS 1000
 #define GEN_NODES 30000L
+
+/* What a search may use: nodes, and work (the words that are handled, see
+ * ms_nbrs).  A node of a small graph costs a few hundred words, so there the
+ * nodes are what ends the search, as they always did; for a big graph and a
+ * big minor the work is, and so the time that the search takes does not
+ * grow with the size. */
+#define GEN_WORK 1000000000L
 
 static bool desc_is_good(const game_params *params, const char *desc)
 {
     game_state *s = NULL;
-    int sizes[MAXM], lab[MAXB], i, v, off = 0;
+    int *sizes, *lab, i, v, off = 0, n = params->n_base;
     bool good;
 
-    if (parse_desc(params, desc, &s, sizes) != NULL)
+    sizes = snewn(params->n_min, int);
+    if (parse_desc(params, desc, &s, sizes) != NULL) {
+        sfree(sizes);
         return false;
-    for (v = 0; v < MAXB; v++)
+    }
+    lab = snewn(n, int);
+    for (v = 0; v < n; v++)
         lab[v] = -1;
     for (i = 0; i < params->n_min; i++) {
         for (v = off; v < off + sizes[i]; v++)
@@ -1999,8 +2959,12 @@ static bool desc_is_good(const game_params *params, const char *desc)
     if (!good) {
         struct msolver S;
         ms_init(&S, &s->g, s->sh->madj, params->n_min, GEN_NODES);
+        S.work_limit = GEN_WORK;
         good = ms_solve(&S) != 0;
+        ms_free(&S);
     }
+    sfree(sizes);
+    sfree(lab);
     free_game(s);
     return good;
 }
@@ -2045,7 +3009,8 @@ static game_state *execute_move(const game_state *state, const char *move)
     game_state *ret = dup_game(state);
     const char *p = move;
     bool solve = false, any = false;
-    long lim = COORDLIMIT(state->params.n_base) * COORDUNIT;
+    int nb = state->params.n_base;
+    long lim = COORDLIMIT(nb) * COORDUNIT;
 
     if (*p == 'S') {
         solve = true;
@@ -2058,34 +3023,35 @@ static game_state *execute_move(const game_state *state, const char *move)
             goto bad;
         switch (t) {
           case MOVE_DRAG:
-            if (!scan_num(&p, MAXB - 1, &a) || !scan_char(&p, '-') ||
+            if (!scan_num(&p, nb - 1, &a) || !scan_char(&p, '-') ||
                 !scan_num(&p, lim, &x) || !scan_char(&p, '-') ||
                 !scan_num(&p, lim, &y) || !scan_char(&p, ';'))
                 goto bad;
-            if (!(ret->g.alive >> a & 1))
+            if (!set_has(BG_ALIVE(&ret->g), (int)a))
                 goto bad;
             ret->x[a] = x;
             ret->y[a] = y;
             break;
           case MOVE_CONTRACT:
           case MOVE_DELEDGE:
-            if (!scan_num(&p, MAXB - 1, &a) || !scan_char(&p, '-') ||
-                !scan_num(&p, MAXB - 1, &b) || !scan_char(&p, ';'))
+            if (!scan_num(&p, nb - 1, &a) || !scan_char(&p, '-') ||
+                !scan_num(&p, nb - 1, &b) || !scan_char(&p, ';'))
                 goto bad;
-            if (a == b || !(ret->g.alive >> a & 1) || !(ret->g.alive >> b & 1) ||
-                !(ret->g.adj[a] >> b & 1))
+            if (a == b || !set_has(BG_ALIVE(&ret->g), (int)a) ||
+                !set_has(BG_ALIVE(&ret->g), (int)b) ||
+                !set_has(BG_ADJ(&ret->g, (int)a), (int)b))
                 goto bad;
             if (t == MOVE_CONTRACT)
-                bg_contract(&ret->g, a, b);
+                bg_contract(&ret->g, (int)a, (int)b);
             else
-                bg_delete_edge(&ret->g, a, b);
+                bg_delete_edge(&ret->g, (int)a, (int)b);
             break;
           case MOVE_DELPOINT:
-            if (!scan_num(&p, MAXB - 1, &a) || !scan_char(&p, ';'))
+            if (!scan_num(&p, nb - 1, &a) || !scan_char(&p, ';'))
                 goto bad;
-            if (!(ret->g.alive >> a & 1))
+            if (!set_has(BG_ALIVE(&ret->g), (int)a))
                 goto bad;
-            bg_delete_vertex(&ret->g, a);
+            bg_delete_vertex(&ret->g, (int)a);
             break;
           default:
             goto bad;
@@ -2110,40 +3076,63 @@ static game_state *execute_move(const game_state *state, const char *move)
  */
 
 #define SOLVE_NODES 400000L
+#ifndef SOLVE_WORK
+#define SOLVE_WORK 200000000L
+#endif
 
 /*
- * A solution that was found for a "Show next step" is kept, so that the next
- * step can be taken from it (which is quicker, and does not change the
- * mind of the solver halfway).  It is only used for the very graph that it
- * was made for.
+ * A solution that was found for a "Show next step" is kept (in the game, see
+ * struct shared), so that the next step can be taken from it (which is
+ * quicker, and does not change the mind of the solver halfway).  It is only
+ * used for the very graph that it was made for.
  */
-static struct {
-    bool valid;
-    int k;
-    bgraph g;
-    mask_t hadj[MAXM];
-    int lab[MAXB];
-} hint_cache;
+
+/*
+ * The first thing that is tried is the pieces that the generator made the graph
+ * of (so that a big graph is no problem as long as the moves have been in
+ * keeping with them), then the search.  Tests can ask for the search only.
+ */
+#ifdef MF_NO_PIECES
+static bool use_pieces = false;
+#else
+static bool use_pieces = true;
+#endif
 
 /* 1: the labels are in lab[];  0: no solution;  -1: not found in time */
 static int find_model(const game_state *s, int *lab, bool use_cache)
 {
-    const struct shared *sh = s->sh;
-    int k = sh->n_min, v;
+    struct shared *sh = s->sh;
+    int k = sh->n_min, n = sh->n_base, v;
     struct msolver S;
-    int r;
+    int r, *prefer = NULL;
 
-    if (use_cache && hint_cache.valid && hint_cache.k == k &&
-        !memcmp(&hint_cache.g, &s->g, sizeof(bgraph)) &&
-        !memcmp(hint_cache.hadj, sh->madj, sizeof(mask_t) * k) &&
-        model_valid(&s->g, sh->madj, k, hint_cache.lab)) {
-        memcpy(lab, hint_cache.lab, sizeof(hint_cache.lab));
+    if (use_cache && sh->hint_valid && bg_equal(&sh->hint_g, &s->g) &&
+        model_valid(&s->g, sh->madj, k, sh->hint_lab)) {
+        memcpy(lab, sh->hint_lab, (size_t)n * sizeof(int));
         return 1;
     }
+    if (use_pieces) {
+        for (v = 0; v < n; v++)
+            lab[v] = set_has(BG_ALIVE(&s->g), v) ? sh->piece[v] : -1;
+        if (model_valid(&s->g, sh->madj, k, lab))
+            return 1;
+    }
     ms_init(&S, &s->g, sh->madj, k, SOLVE_NODES);
+    S.work_limit = SOLVE_WORK;
+    if (use_pieces) {
+        /* the moves that were made are mostly in keeping with the pieces, so
+         * the search tries them first: it is then only the places where they
+         * are not that it has to look at */
+        prefer = snewn(n, int);
+        for (v = 0; v < n; v++)
+            prefer[v] = sh->piece[v] >= 0 ? sh->piece[v] : k;
+        S.prefer = prefer;
+    }
     r = ms_solve(&S);
-    for (v = 0; v < MAXB; v++)
+    for (v = 0; v < n; v++)
         lab[v] = r == 1 ? S.lab[v] : -1;
+    ms_free(&S);
+    sfree(prefer);
     return r;
 }
 
@@ -2151,8 +3140,8 @@ static const char *no_model_message(int r, const game_state *orig,
                                     const game_state *cur)
 {
     if (r < 0)
-        return "No solution was found in time";
-    if (orig && !memcmp(&orig->g, &cur->g, sizeof(bgraph)))
+        return "No solution was found in time (there may be none: undo a move)";
+    if (orig && bg_equal(&orig->g, &cur->g))
         return "This puzzle has no solution";
     return "This position cannot be solved; undo some moves";
 }
@@ -2161,7 +3150,7 @@ static char *solve_game(const game_state *state, const game_state *currstate,
                         const char *aux, const char **error)
 {
     const struct shared *sh = currstate->sh;
-    int lab[MAXB], r, i, k = sh->n_min;
+    int *lab, r, i, k = sh->n_min;
     struct plan pl;
     char *ret, *q;
 
@@ -2169,16 +3158,20 @@ static char *solve_game(const game_state *state, const game_state *currstate,
         *error = "The puzzle is solved already";
         return NULL;
     }
+    lab = snewn(sh->n_base, int);
     r = find_model(currstate, lab, true);
     if (r != 1) {
         *error = no_model_message(r, state, currstate);
+        sfree(lab);
         return NULL;
     }
     if (!make_plan(&currstate->g, sh->madj, k, lab, &pl)) {
         *error = "No solution was found; undo some moves";
+        plan_free(&pl);
+        sfree(lab);
         return NULL;
     }
-    ret = snewn(pl.n * 24 + k * 32 + 8, char);
+    ret = snewn((size_t)pl.n * 32 + (size_t)k * 64 + 8, char);
     q = ret;
     *q++ = 'S';
     for (i = 0; i < pl.n; i++) {
@@ -2191,54 +3184,60 @@ static char *solve_game(const game_state *state, const game_state *currstate,
     /* and the points that are left go to the places of the points of the minor */
     for (i = 0; i < k; i++)
         q += sprintf(q, "%d:%d-%ld-%ld;", MOVE_DRAG, pl.root[i], sh->mx[i], sh->my[i]);
+    plan_free(&pl);
+    sfree(lab);
     return ret;
 }
 
 static char *hint_game(const game_state *orig, const game_state *curr, const char **error)
 {
-    const struct shared *sh = curr->sh;
-    int lab[MAXB], r, k = sh->n_min, v;
+    struct shared *sh = curr->sh;
+    int *lab, r, k = sh->n_min, n = sh->n_base;
     struct plan pl;
-    char buf[64];
+    char buf[80];
 
     if (curr->solved) {
         *error = "The puzzle is solved already";
         return NULL;
     }
+    lab = snewn(n, int);
     r = find_model(curr, lab, true);
     if (r != 1) {
         *error = no_model_message(r, orig, curr);
+        sfree(lab);
         return NULL;
     }
     if (!make_plan(&curr->g, sh->madj, k, lab, &pl) || pl.n == 0) {
         *error = "No next step was found; undo some moves";
+        plan_free(&pl);
+        sfree(lab);
         return NULL;
     }
 
     /* keep the solution for the graph that comes of this step */
-    hint_cache.g = curr->g;
+    if (sh->hint_valid)
+        bg_free(&sh->hint_g);
+    bg_dup(&sh->hint_g, &curr->g);
     switch (pl.kind[0]) {
       case 'v':
         sprintf(buf, "%d:%d;", MOVE_DELPOINT, pl.a[0]);
-        bg_delete_vertex(&hint_cache.g, pl.a[0]);
+        bg_delete_vertex(&sh->hint_g, pl.a[0]);
         lab[pl.a[0]] = -1;
         break;
       case 'c':
         sprintf(buf, "%d:%d-%d;", MOVE_CONTRACT, pl.a[0], pl.b[0]);
-        bg_contract(&hint_cache.g, pl.a[0], pl.b[0]);
+        bg_contract(&sh->hint_g, pl.a[0], pl.b[0]);
         lab[pl.b[0]] = -1;
         break;
       default:
         sprintf(buf, "%d:%d-%d;", MOVE_DELEDGE, pl.a[0], pl.b[0]);
-        bg_delete_edge(&hint_cache.g, pl.a[0], pl.b[0]);
+        bg_delete_edge(&sh->hint_g, pl.a[0], pl.b[0]);
         break;
     }
-    hint_cache.valid = true;
-    hint_cache.k = k;
-    memset(hint_cache.hadj, 0, sizeof(hint_cache.hadj));
-    memcpy(hint_cache.hadj, sh->madj, sizeof(mask_t) * k);
-    for (v = 0; v < MAXB; v++)
-        hint_cache.lab[v] = lab[v];
+    sh->hint_valid = true;
+    memcpy(sh->hint_lab, lab, (size_t)n * sizeof(int));
+    plan_free(&pl);
+    sfree(lab);
     return dupstr(buf);
 }
 
@@ -2338,6 +3337,8 @@ static bool game_changed_state(game_ui *ui, const game_state *oldstate,
 
 struct game_drawstate {
     int tilesize;
+    int n;
+    float *px, *py;                    /* where the points are drawn */
 };
 
 /* ---- the layout ---- */
@@ -2404,16 +3405,19 @@ static float from_units(float u, int org, int side, long lim)
 
 /* ---- finding the things that were pressed ---- */
 
-/* the point of the set that is nearest to x, y, but not further than the radius */
-static int nearest_point(const game_state *s, long x, long y, long radius, mask_t among)
+/* the point that is nearest to x, y, but not further than the radius; it
+ * is one of the points of "among" (any point if that is NULL), but not "except" */
+static int nearest_point(const game_state *s, long x, long y, long radius,
+                         const word_t *among, int except)
 {
-    int best = -1, v;
+    int best = -1, v, nw = s->g.nw;
     long bd = radius * radius + 1;
-    mask_t m;
 
-    for (m = s->g.alive & among; m; m &= m - 1) {
+    for (v = set_first(BG_ALIVE(&s->g), nw); v >= 0;
+         v = set_next(BG_ALIVE(&s->g), nw, v + 1)) {
         long dx, dy, d;
-        v = CTZ(m);
+        if (v == except || (among && !set_has(among, v)))
+            continue;
         dx = s->x[v] - x;
         dy = s->y[v] - y;
         d = dx * dx + dy * dy;
@@ -2441,18 +3445,15 @@ static double edge_excess(const game_state *s, int a, int b, long x, long y)
 static bool nearest_edge(const game_state *s, long x, long y, double limit,
                          int *ea, int *eb)
 {
-    int a, b;
+    int a, b, nw = s->g.nw;
     double best = limit;
     bool found = false;
 
-    for (a = 0; a < MAXB; a++) {
-        if (!(s->g.alive >> a & 1))
-            continue;
-        for (b = a + 1; b < MAXB; b++) {
-            double e;
-            if (!(s->g.adj[a] >> b & 1))
-                continue;
-            e = edge_excess(s, a, b, x, y);
+    for (a = set_first(BG_ALIVE(&s->g), nw); a >= 0;
+         a = set_next(BG_ALIVE(&s->g), nw, a + 1)) {
+        const word_t *aa = BG_ADJ(&s->g, a);
+        for (b = set_next(aa, nw, a + 1); b >= 0; b = set_next(aa, nw, b + 1)) {
+            double e = edge_excess(s, a, b, x, y);
             if (e < best) {
                 best = e;
                 *ea = a;
@@ -2490,7 +3491,7 @@ static char *interpret_move(const game_state *state, game_ui *ui,
     if (button == LEFT_BUTTON) {
         ui->mode = UI_NONE;
         ui->pt = ui->hover = -1;
-        v = nearest_point(state, ux, uy, HIT_RADIUS, ~(mask_t)0);
+        v = nearest_point(state, ux, uy, HIT_RADIUS, NULL, -1);
         if (v >= 0) {
             ui->mode = UI_PRESS;
             ui->pt = v;
@@ -2513,7 +3514,7 @@ static char *interpret_move(const game_state *state, game_ui *ui,
         ui->mode = UI_NONE;
         ui->pt = ui->hover = -1;
         ui->selected = -1;
-        v = nearest_point(state, ux, uy, HIT_RADIUS, ~(mask_t)0);
+        v = nearest_point(state, ux, uy, HIT_RADIUS, NULL, -1);
         if (v >= 0) {
             ui->mode = UI_DELPOINT;
             ui->pt = v;
@@ -2536,7 +3537,7 @@ static char *interpret_move(const game_state *state, game_ui *ui,
         ui->dx = ux + ui->ox;
         ui->dy = uy + ui->oy;
         w = nearest_point(state, ui->dx, ui->dy, OVERLAP_RADIUS,
-                          state->g.adj[ui->pt]);
+                          BG_ADJ(&state->g, ui->pt), -1);
         if (w >= 0) {
             ui->mode = UI_CONTRACT;
             ui->hover = w;
@@ -2562,7 +3563,7 @@ static char *interpret_move(const game_state *state, game_ui *ui,
                 ui->selected = pt;
             } else if (ui->selected == pt) {
                 ui->selected = -1;
-            } else if (state->g.adj[pt] >> ui->selected & 1) {
+            } else if (set_has(BG_ADJ(&state->g, pt), ui->selected)) {
                 sprintf(buf, "%d:%d-%d;", MOVE_CONTRACT, pt, ui->selected);
                 ui->selected = -1;
                 return dupstr(buf);
@@ -2578,13 +3579,12 @@ static char *interpret_move(const game_state *state, game_ui *ui,
         ui->dx = ux + ui->ox;
         ui->dy = uy + ui->oy;
         w = nearest_point(state, ui->dx, ui->dy, OVERLAP_RADIUS,
-                          state->g.adj[pt]);
+                          BG_ADJ(&state->g, pt), -1);
         if (w >= 0) {
             sprintf(buf, "%d:%d-%d;", MOVE_CONTRACT, w, pt);
             return dupstr(buf);
         }
-        if (nearest_point(state, ui->dx, ui->dy, OVERLAP_RADIUS,
-                          ~((mask_t)1 << pt)) >= 0)
+        if (nearest_point(state, ui->dx, ui->dy, OVERLAP_RADIUS, NULL, pt) >= 0)
             return MOVE_UI_UPDATE;     /* on top of a point that is no neighbour */
         if (ui->dx < 2 * POINTRADIUS || ui->dx > lim - 2 * POINTRADIUS ||
             ui->dy < 2 * POINTRADIUS || ui->dy > lim - 2 * POINTRADIUS)
@@ -2667,11 +3667,16 @@ static game_drawstate *game_new_drawstate(drawing *dr, const game_state *state)
 {
     game_drawstate *ds = snew(game_drawstate);
     ds->tilesize = 0;
+    ds->n = state->params.n_base;
+    ds->px = snewn(ds->n, float);
+    ds->py = snewn(ds->n, float);
     return ds;
 }
 
 static void game_free_drawstate(drawing *dr, game_drawstate *ds)
 {
+    sfree(ds->px);
+    sfree(ds->py);
     sfree(ds);
 }
 
@@ -2695,8 +3700,9 @@ static void game_redraw(drawing *dr, game_drawstate *ds,
     /* what is drawn, and what it is compared with, to see what is going away */
     const game_state *from = (dir > 0 && oldstate) ? oldstate : state;
     const game_state *other = (dir < 0 && oldstate) ? oldstate : state;
-    float px[MAXB], py[MAXB];
-    char status[96];
+    float *px = ds->px, *py = ds->py;
+    int nw = state->g.nw;
+    char status[128];
     bool dragging = ui->mode == UI_DRAG || ui->mode == UI_CONTRACT;
     int del_pt = ui->mode == UI_DELPOINT && ui->armed ? ui->pt : -1;
     int dea = ui->mode == UI_DELEDGE && ui->armed ? ui->ea : -1;
@@ -2731,7 +3737,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds,
     /* the minor */
     for (a = 0; a < sh->n_min; a++)
         for (b = a + 1; b < sh->n_min; b++)
-            if (sh->madj[a] >> b & 1)
+            if (set_has(MADJ(sh, a), b))
                 draw_thick_line(dr, thick,
                                 from_units((float)sh->mx[a], g.mx, g.Wm, lim),
                                 from_units((float)sh->my[a], g.my, g.Wm, lim),
@@ -2744,10 +3750,9 @@ static void game_redraw(drawing *dr, game_drawstate *ds,
                     radius, COL_MINORPOINT, COL_POINTOUTLINE);
 
     /* where the points of the big graph are */
-    for (v = 0; v < MAXB; v++) {
+    for (v = set_first(BG_ALIVE(&from->g), nw); v >= 0;
+         v = set_next(BG_ALIVE(&from->g), nw, v + 1)) {
         float ux, uy;
-        if (!(from->g.alive >> v & 1))
-            continue;
         if (dragging && ui->pt == v) {
             ux = (float)ui->dx;
             uy = (float)ui->dy;
@@ -2763,36 +3768,36 @@ static void game_redraw(drawing *dr, game_drawstate *ds,
     }
 
     /* its edges */
-    for (a = 0; a < MAXB; a++) {
-        if (!(from->g.alive >> a & 1))
-            continue;
-        for (b = a + 1; b < MAXB; b++) {
+    for (a = set_first(BG_ALIVE(&from->g), nw); a >= 0;
+         a = set_next(BG_ALIVE(&from->g), nw, a + 1)) {
+        const word_t *fa = BG_ADJ(&from->g, a);
+        for (b = set_next(fa, nw, a + 1); b >= 0; b = set_next(fa, nw, b + 1)) {
             bool going;
-            if (!(from->g.adj[a] >> b & 1))
-                continue;
             if ((a == dea && b == deb) || a == del_pt || b == del_pt)
                 continue;              /* drawn below */
-            going = !(other->g.adj[a] >> b & 1);
+            going = !set_has(BG_ADJ(&other->g, a), b);
             draw_thick_line(dr, thick, px[a], py[a], px[b], py[b],
                             going ? COL_HIDEEDGE : COL_EDGE);
         }
     }
     if (dea >= 0)
         draw_thick_line(dr, thick, px[dea], py[dea], px[deb], py[deb], COL_DELEDGE);
-    if (del_pt >= 0)
-        for (b = 0; b < MAXB; b++)
-            if (from->g.adj[del_pt] >> b & 1)
-                draw_thick_line(dr, thick, px[del_pt], py[del_pt], px[b], py[b],
-                                COL_DELEDGE);
+    if (del_pt >= 0) {
+        const word_t *fd = BG_ADJ(&from->g, del_pt);
+        for (b = set_first(fd, nw); b >= 0; b = set_next(fd, nw, b + 1))
+            draw_thick_line(dr, thick, px[del_pt], py[del_pt], px[b], py[b],
+                            COL_DELEDGE);
+    }
 
     /* and its points: the selected point, the one to drop on and the dragged
      * one stand out, and the neighbours of the selected point have a halo */
-    for (v = 0; v < MAXB; v++) {
+    for (v = set_first(BG_ALIVE(&from->g), nw); v >= 0;
+         v = set_next(BG_ALIVE(&from->g), nw, v + 1)) {
         int rad = radius, col;
-        if (!(from->g.alive >> v & 1) || (dragging && ui->pt == v))
+        if (dragging && ui->pt == v)
             continue;
         if (ui->selected >= 0 && ui->selected != v &&
-            (from->g.adj[ui->selected] >> v & 1) && !oldstate)
+            set_has(BG_ADJ(&from->g, ui->selected), v) && !oldstate)
             draw_circle(dr, (int)(px[v] + 0.5F), (int)(py[v] + 0.5F),
                         radius + ts / 6 + 2, COL_HIDEPOINT, COL_HIDEPOINT);
         if (dragging && ui->mode == UI_CONTRACT && ui->hover == v)
@@ -2801,14 +3806,14 @@ static void game_redraw(drawing *dr, game_drawstate *ds,
             col = COL_DELPOINT;
         else if (v == ui->selected || (ui->mode == UI_PRESS && ui->pt == v))
             col = COL_DRAGPOINT;
-        else if (!(other->g.alive >> v & 1))
+        else if (!set_has(BG_ALIVE(&other->g), v))
             col = COL_HIDEPOINT;
         else
             col = COL_BASEPOINT;
         draw_circle(dr, (int)(px[v] + 0.5F), (int)(py[v] + 0.5F), rad, col,
                     COL_POINTOUTLINE);
     }
-    if (dragging && (from->g.alive >> ui->pt & 1))
+    if (dragging && set_has(BG_ALIVE(&from->g), ui->pt))
         draw_circle(dr, (int)(px[ui->pt] + 0.5F), (int)(py[ui->pt] + 0.5F), radius,
                     COL_DRAGPOINT, COL_POINTOUTLINE);
 
@@ -2816,7 +3821,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds,
         strcpy(status, state->cheated ? "Auto-solved" : "COMPLETED!");
     else
         sprintf(status, "Points: %d (need %d)   Edges: %d (need %d)",
-                POPCOUNT(state->g.alive), sh->n_min, bg_edges(&state->g), sh->nmedges);
+                bg_points(&state->g), sh->n_min, bg_edges(&state->g), sh->nmedges);
     status_bar(dr, status);
 
     draw_update(dr, 0, 0, g.W, g.H);

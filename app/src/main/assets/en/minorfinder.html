@@ -97,11 +97,16 @@ all back in one step.</p>
 <p>The solver is exact: if there is a way from the position on the screen it
 finds one (it does not take your own earlier choices into account, only the
 graph that you have now), and if there is none, it says so: &ldquo;This position
-cannot be solved; undo some moves&rdquo;. A search for a way is given a generous
-limit of effort; in a rare, very hard position it may run out of it and say
-&ldquo;No solution was found in time&rdquo;. Undoing a few moves, or making a few
-that you are sure about (contract an edge, delete a point that is no use),
-makes the search easier.</p>
+cannot be solved; undo some moves&rdquo;. A search for a way is given a limit of
+effort, about a second. In a small game it never comes near it. In a big game,
+and especially in a position that is far from the way the game was built, the
+search can run out of it and say &ldquo;No solution was found in time (there
+may be none: undo a move)&rdquo;; most often there really is none, because a
+move that was not a good one has made the puzzle impossible. Undoing a few
+moves, or making a few that you are sure about (contract an edge, delete a point
+that is no use), makes the search easier. As long as your moves agree with the
+way in which the game was built, the next step is found at once, however big
+the game is.</p>
 <h2 id="minorfinder-parameters">Minor Finder parameters</h2>
 <p>These parameters are available from the &lsquo;Custom&hellip;&rsquo;
 option on the &lsquo;Type&rsquo; menu.</p>
@@ -116,17 +121,30 @@ option on the &lsquo;Type&rsquo; menu.</p>
         games you are showing, move by move, that the big graph cannot be
         drawn without crossings.</dd>
     <dt>Points of the big graph</dt>
-    <dd>From 15 to 23 (from 19 to 23 for K5 and K3,3). More points, more
-        edges and more to choose from.</dd>
+    <dd>From 2 up to 2000 (for K5 and K3,3 from 10 and 12), and at least twice
+        as many as the minor. More points, more edges and more to choose from.
+        There is no other limit than the memory: making a game needs memory
+        in proportion to the square of the number of points (about 190
+        MB for 2000 points), and every move that you make keeps a copy of the
+        position for Undo (about 140 KB for 1000 points). Games with a few
+        hundred points are a good size for a phone.</dd>
     <dt>Points of the minor</dt>
-    <dd>From 4 to 6. With K5 or K3,3 it has to be 5 for the K5 and 6 for the
-        K3,3.</dd>
+    <dd>From 1 up to half the points of the big graph. With K5 or K3,3 it has
+        to be 5 for the K5 and 6 for the K3,3. The generator joins most of the
+        points of a bigger minor (it is the generator of the original game), so
+        a minor of eight points or more has nearly all the edges that it could
+        have, and a big
+        game with a big minor takes longer to make. On a computer (a phone is
+        slower): about a second for 1000 points with a minor of 100 or for 400
+        points with a minor of 200, about 16 seconds for 800 points with a
+        minor of 400, and minutes for more.</dd>
 </dl>
 <p>The presets are the big graph with 15 points and a minor with 4, 19 and 5,
 23 and 6, and the two with K5 (19 points) and K3,3 (23 points).</p>
 <p>The games are made by constructing the big graph around the small one, so
-that a way always exists; the generator also checks the finished game with the
-solver, to be sure.</p>
+that a way always exists; for the sizes that the original game had, the
+games are the very ones that the original generator makes. The generator also
+checks the finished game, to be sure.</p>
 <h2 id="minorfinder-preferences">Minor Finder preferences</h2>
 <dl>
     <dt>Position of the minor</dt>
@@ -142,7 +160,8 @@ generated, are by Samuel Holderbach (&ldquo;Minorensucher&rdquo;, from his
 bachelor thesis). In this app there is also an exact solver for <em>Show next
 step</em> and <em>Solve</em>, a generator that checks that every game can be
 solved (and that no longer fails for numbers of points that are a multiple of
-the size of the minor), a complete check of the game description and of every
+the size of the minor, or for any other size), no fixed limit on the size of the
+graphs (up to 2000 points), a complete check of the game description and of every
 move, touch controls (tapping two points, long press to delete, big targets),
 a status line and the choice of where the minor is shown.</p>
 
