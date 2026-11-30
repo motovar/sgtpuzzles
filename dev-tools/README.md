@@ -31,7 +31,22 @@ with Pillow for the icons).
   small board (per tile), `NOCHAIN=1` leaves out the chain and `CHAIN_SQUARES` is the number of clue squares that the chain needs;
   they work because the test defines `MOSCO_DEBUG`); `tests/moscobench.c` times one annealing
   step. Build them with `tests/empty.c` as the game file.
-* `m3dtest/` - wall symmetry / reachability test for the Maze 3D generator.
+* Maze 3D (they `#include` the engine, so build them with `tests/empty.c` as the game file and
+  `-I<app>/app/src/main/jni/extras-stppc2x`; `m3dbig` has the game itself as game file and `XSRC=...maze3dc.c`):
+  - `tests/m3dgen.c`: `m3dgen dump [seeds]` prints a line for each maze of up to 20 (all options): a hash of the rooms, the
+    places of the target, the second room and the start, and a hash of the answers of the hint at every position and
+    orientation. Build it against the engine as it was before the size limit was lifted (commit 1082ac4: `git show
+    1082ac4:<path>` for `maze3dc.c`, `maze3dc.h` into a directory, `-I<that> -DM3D_OLD`) and against the new one: the
+    two outputs must be identical (3360 mazes are). `m3dgen check [seeds]` checks mazes from 3x2x1 to 3x2x5000 and
+    1000x1000x1: walls the same from both sides, every built room reachable, only pockets next to the target and the
+    second room left unbuilt in mazes bigger than 20, the target where the option says and with one door, and without
+    double routes a tree of passages whose thread leads from every room to the target by the shortest way (which is what
+    "Show next step" reads there). `m3dgen hint [seeds]` follows the hint to the target in mazes of every size and counts
+    the steps against a breadth first search (`M3D_BIG=1` adds the slow sizes). `m3dgen big x y z [target [double
+    [seed]]]` makes one maze of any size and times it (also for sizes that `m3d_size_error` refuses, to see the message).
+  - `tests/m3dbig.c`: the game ID with big numbers, what `validate_params` says about sizes that can't be made, what the
+    dialog does with a typed size (overflow, garbage), games of 300x300x1 and 64x64x64 made and checked.
+  - `evfuzz` with `EVPARAMS="100x100x1,60x60x60,37x41x5cws"` plays big mazes through the midend under ASAN.
 * `icons/icontool.c` + `icons/render.py` - records what a game draws and renders the day and night icons;
   `icons/frame.py` renders the whole last frame (any shape, clips honoured, `--strip` puts several side by side,
   `--night --keep <colour indices>`), to look at a game at a point of an animation (`... key:523 timer:0.1`).
