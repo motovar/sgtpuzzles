@@ -80,8 +80,13 @@ cell. It is a move like any other, so you can undo it.</li>
 ‘Type’ menu.</p>
 <dl>
     <dt>Width, Length, Height</dt>
-    <dd>Size of the maze in cells, from 2 (but at least 3 x 2 x 1 in all)
-        to 20.</dd>
+    <dd>Size of the maze in cells, at least 2 (but at least 3 x 2 x 1 in
+        all). There is no upper limit except the memory of the device (a room
+        takes 4 bytes, and a maze can have up to half of the memory):
+        100 x 100 x 100 is made in a fraction of a second, a maze of many
+        millions of rooms takes some seconds (and its game number has the
+        size in full). The mazes of up to 20 in every direction are exactly
+        the ones that earlier versions made for the same game number.</dd>
     <dt>Target location</dt>
     <dd>Where the target can be: in a <em>Corner</em> of the maze, on an
         <em>Edge</em>, on a <em>Face</em> of the maze, or <em>Anywhere</em>.

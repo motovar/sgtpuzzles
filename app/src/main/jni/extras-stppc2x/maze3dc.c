@@ -43,7 +43,11 @@ cannot be so everywhere.  So I am documenting that first.
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
+#if defined(__unix__) || defined(__ANDROID__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
 #include "puzzles.h"
 #include "maze3dc.h"
 
@@ -57,6 +61,7 @@ struct MAZE {
 	MAZECELL *cell;		/* A (sort of 3d)  array of the cells of the maze */
 	int xx, yy, zz;		/* The dimension sizes  of the mize */
 	int target;		/* 0 is end target not neccessarily in corner */
+	int isdouble;		/* Double routes and circles were made (otherwise the passages are a tree) */
 	int t_xx, t_yy, t_zz;	/* The dimensions-1, used a lot so optimized here */
 	long seed;		/* The random seed */
 	int tar_x, tar_y, tar_z;	/* Co-ordinates of target cell */
@@ -212,6 +217,13 @@ MAZECELL *dbg_mazecell(MAZE *maze, int x, int y, int z);
  */
 static int make_spur(MAZE *maze, int tx, int ty, int tz);
 static int random_do(MAZE *maze, int maxnum);
+static int sweep_spurs(MAZE *maze);
+
+/*
+ * The mazes of up to this many rooms in each direction are made exactly as
+ * the original made them (see m3d_new)
+ */
+#define M3D_ORIGINAL_DIM 20
 
 /*
  * The possible directions you can fase
@@ -318,6 +330,51 @@ The following steps are done
 
 */
 
+/*
+ * The memory of the device in bytes, 0 if that isn't known.
+ */
+static double m3d_ram_bytes(void)
+{
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+	long pages = sysconf(_SC_PHYS_PAGES);
+	long psize = sysconf(_SC_PAGESIZE);
+	if(pages > 0 && psize > 0) return (double)pages * (double)psize;
+#endif
+	return 0.0;
+}
+
+/*
+ * Can a maze of this size be made?  The original refused anything above 20 in
+ * any direction; now there is no such number.  What is left is what can't be
+ * done at all: the rooms are numbered with an int, and the maze has to fit
+ * into the memory of the device (half of it at the most, the rest is wanted
+ * by the system and by the hint, which needs 8 bytes more for each room while
+ * it is worked out; a room takes 4 bytes).  NULL means it can be done.
+ */
+const char *m3d_size_error(int xx, int yy, int zz)
+{
+	static char msg[160];
+	double rooms, ram;
+
+	if(xx < 1 || yy < 1 || zz < 1)
+		return "The size of a maze has to be at least 1 in each direction";
+
+	/* (checked one after the other, so that nothing overflows on the way) */
+	if(xx > INT_MAX / yy || (long long)xx * yy > INT_MAX / zz)
+		return "A maze can't have that many rooms: width x length x height must stay below 2147483648";
+
+	rooms = (double)xx * (double)yy * (double)zz;
+	ram = m3d_ram_bytes();
+	if(ram > 0 && rooms * (double)sizeof(MAZECELL) > ram / 2)
+	{
+		sprintf(msg, "Not enough memory for %.0f rooms: they need about %.0f MB, "
+			"and the device has %.0f MB (a maze can take half of it)",
+			rooms, rooms * (double)sizeof(MAZECELL) / 1048576.0, ram / 1048576.0);
+		return msg;
+	}
+	return NULL;
+}
+
 MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 {
 
@@ -331,9 +388,10 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 
 	int i, j, k;
 	int ii, jj, kk;
-	long l;
+	long long l;
 	int diff;
-	
+	size_t nrooms;
+
 	int t_xx, t_yy, t_zz;
 
 	MAZECELL *cell;
@@ -341,10 +399,9 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 
 	/*
 	 * First - sanity checks to stop crashes
+	 * (there is no largest size, see m3d_size_error())
 	 */
-	if(xx > MAX_DIM || xx < 1) return NULL;
-	if(yy > MAX_DIM || yy < 1) return NULL;
-	if(zz > MAX_DIM || zz < 1) return NULL;
+	if(m3d_size_error(xx, yy, zz)) return NULL;
 
 	/*
 	 * The following should check for min sizes
@@ -359,6 +416,14 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 	t_yy = yy - 1;
 	t_zz = zz - 1;
 
+	/*
+	 * The memory for the rooms comes first, as a big maze may not get it
+	 * (the rooms are numbered by an int, so the count fits in a size_t)
+	 */
+	nrooms = (size_t)xx * (size_t)yy * (size_t)zz;
+	if(nrooms > ((size_t)-1) / sizeof(MAZECELL)) return NULL;
+	cell = (MAZECELL *)malloc(nrooms * sizeof(MAZECELL));
+	if(!cell) return NULL;
 
 	maze = snew(MAZE);
 
@@ -377,6 +442,7 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 	maze->yy = yy;
 	maze->zz = zz;
 	maze->target = target;
+	maze->isdouble = isdouble ? 1 : 0;
 	maze->t_xx = xx - 1;	/* The dimensions -1, set here for optimization reasons */
 	maze->t_yy = yy - 1;
 	maze->t_zz = zz - 1;
@@ -396,8 +462,7 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 	maze->mode = 0;
 
 	maze->tracklen = (int)((xx + yy + zz) / 12);	/* The length of a track */
-	cell = snewn(xx * yy * zz, MAZECELL);	/* The maze cells */
-	maze->cell = cell;
+	maze->cell = cell;	/* The maze cells */
 
 	
 	for(i=0;i<xx;i++)
@@ -454,7 +519,7 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 	 * Basically - generate lots of spurs if we can randomly
 	 */
 
-	l = (xx + 1) * (yy + 1) * (zz + 1);
+	l = (long long)(xx + 1) * (yy + 1) * (zz + 1);	/* (64 bits: it is more than the number of rooms) */
 	for(;l;l--)
 		make_spur(maze, -1, -1, -1);
 
@@ -491,6 +556,21 @@ MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed)
 			}
 		}
 	}
+
+	/*
+	 * That is all the original does, and it leaves rooms that nothing was built
+	 * into: a room that was not next to a built one at its turn is not looked at
+	 * again.  In a maze that is flat or long and thin that is a lot of the rooms
+	 * (1000 x 1000 x 1 came out with a third of its rooms, 1000 x 2 x 1 with 144).
+	 * So for a maze that is bigger than the original could make, the rooms are
+	 * gone through again and again, each time from what has been built since,
+	 * until no room that can be built is left.  (A maze of up to 20 in each
+	 * direction is made as it always was - a game that is saved or told to a
+	 * friend by its number has to stay the same maze.)
+	 */
+	if(xx > M3D_ORIGINAL_DIM || yy > M3D_ORIGINAL_DIM || zz > M3D_ORIGINAL_DIM)
+		while(sweep_spurs(maze))
+			;
 
 	/*
 	 * Place double routes here
@@ -669,6 +749,32 @@ static int make_spur(MAZE *maze, int tx, int ty, int tz)
 	}
 	return found;
 	
+}
+
+/*
+ * One walk through all the rooms in the order that m3d_new() uses (from the
+ * target on, round the edges), making a spur at each room that is next to a
+ * built one.  Gives the number of spurs that were made.
+ */
+static int sweep_spurs(MAZE *maze)
+{
+	int i, j, k, made = 0;
+	int ii = maze->tar_x, jj = maze->tar_y, kk = maze->tar_z;
+
+	for(i=0;i<maze->xx;i++, ii++)
+	{
+		for(j=0;j<maze->yy;j++, jj++)
+		{
+			for(k=0;k<maze->zz;k++, kk++)
+			{
+				if (ii >= maze->xx) ii -= maze->xx;
+				if (jj >= maze->yy) jj -= maze->yy;
+				if (kk >= maze->zz) kk -= maze->zz;
+				if(make_spur(maze, ii, jj, kk)) made++;
+			}
+		}
+	}
+	return made;
 }
 
 static void make_track(MAZE *maze, int t_xx, int t_yy, int t_zz, int p_d)
@@ -965,7 +1071,7 @@ static void make_track(MAZE *maze, int t_xx, int t_yy, int t_zz, int p_d)
 static void make_double(MAZE *maze)
 {
 	long dbl;
-	long attempts;
+	long long attempts;	/* (64 bits: this is 200 times the number of rooms) */
 
 	int t_xx, t_yy, t_zz, dd, c_dd, b_dd = 0;
 	int n_xx, n_yy, n_zz;
@@ -982,7 +1088,7 @@ static void make_double(MAZE *maze)
 	 * down (it only ever stopped when "dbl" had counted down to 0), so there
 	 * is a limit on the number of tries now.
 	 */
-	attempts = 200L * (long)maze->xx * maze->yy * maze->zz + 1000;
+	attempts = 200LL * (long long)maze->xx * maze->yy * maze->zz + 1000;
 
 	while(dbl && attempts-- > 0)
 	{
@@ -1166,7 +1272,7 @@ static void make_getlost(MAZE *maze)
 
 	MAZECELL ord, *ptrord;
 	int dd;
-	long ilong, iii;
+	long long ilong, iii;	/* (6 times the number of rooms, which is more than 32 bits can count in a big maze) */
 	int rflg = 0, j, pe, ge = 0;
 	char *ps, pn;
 
@@ -1188,7 +1294,7 @@ static void make_getlost(MAZE *maze)
 
 	if (dd < 0) return;
 
-	ilong = maze->xx * maze->yy * maze->zz;
+	ilong = (long long)maze->xx * maze->yy * maze->zz;
 	ilong *= 6;
 
 	rflg = 0;	/* This is marked to true if all walls.. */
@@ -1592,7 +1698,8 @@ int m3d_view(MAZE *maze, MAZEVIEW *view)
 		if(y < 0 || y >= maze->yy) return -1;
 		if(z < 0 || z >= maze->zz) return -1;
 
-		if(view->distance > MAX_DIM)
+		/* (the list ends here - in a big maze a straight run of rooms can be longer) */
+		if(view->distance > MAZE_VIEW_DEPTH)
 		{
 			break;
 		}
@@ -1716,17 +1823,62 @@ int m3d_hint_move(MAZE *maze, int x, int y, int z, int d)
 	int best_rel = -1, best_cost = 99;
 
 	if(x < 0 || x >= maze->xx || y < 0 || y >= maze->yy || z < 0 || z >= maze->zz) return -1;
-	if(d < 0 || d >= 0x56 || mve[MV_ELEMENT(d, 0)] < 0) return -1;
+	if(d < 0 || d >= 0x56 || (d & 0x0f) > 5 || mve[MV_ELEMENT(d, 0)] < 0) return -1;	/* (the low part of d is 0 to 5, or mve is read beyond its end) */
 	if(x == maze->tar_x && y == maze->tar_y && z == maze->tar_z) return -1;
 
-	dist = snewn(n, int);
-	queue = snewn(n, int);
+	/*
+	 * Without double routes the passages are a tree, and the thread that the
+	 * generator laid in every room (the way back along the walk that found the
+	 * start) leads to the target by the only way there is: it is read at once,
+	 * where a search through a maze of many millions of rooms takes seconds.
+	 * (tests/m3dgen.c checks that of every room of every kind of maze, and that
+	 * the answers are the same as those of the search.)  With double routes
+	 * there can be a shorter way than the thread, so then it is searched for.
+	 */
+	if(!maze->isdouble)
+	{
+		MAZECELL c = maze->cell[(x * maze->yy + y) * maze->zz + z];
+		if(c & 0x400)
+		{
+			int tdd = (int)((c & THREAD_BIT) >> 11);
+			if(tdd < 6 && !(c & (1 << tdd)))
+			{
+				for(rel = 0; rel < 6; rel++)
+				{
+					int m = mve[MV_ELEMENT(d, rel)];
+					if(m >= 0 && ((m & 0xf0) >> 4) == tdd)
+						return rel == 0 ? MAZE_FORWARD : rel == 1 ? MAZE_BACK : rel;
+				}
+			}
+		}
+		/* (a room without a usable thread: the search below) */
+	}
+
+	/* (not snewn: a maze of many millions of rooms may not leave the memory
+	 * for this, and that is no reason to stop the whole program) */
+	if((size_t)n > ((size_t)-1) / sizeof(int)) return -2;
+	dist = (int *)malloc((size_t)n * sizeof(int));
+	queue = (int *)malloc((size_t)n * sizeof(int));
+	if(!dist || !queue)
+	{
+		free(dist);
+		free(queue);
+		return -2;
+	}
 	for(i = 0; i < n; i++) dist[i] = -1;
+
+	here = (x * maze->yy + y) * maze->zz + z;
 
 	i = (maze->tar_x * maze->yy + maze->tar_y) * maze->zz + maze->tar_z;
 	dist[i] = 0;
 	queue[tail++] = i;
-	while(head < tail)
+	/*
+	 * The search stops as soon as the room we are in has got its distance: the
+	 * rooms that are one nearer have all been found by then (they were found
+	 * by rooms that were looked at before the one that found this room), and
+	 * those are the only ones the answer needs.
+	 */
+	while(head < tail && dist[here] < 0)
 	{
 		int c = queue[head++];
 		int cz = c % maze->zz;
@@ -1747,7 +1899,6 @@ int m3d_hint_move(MAZE *maze, int x, int y, int z, int d)
 		}
 	}
 
-	here = (x * maze->yy + y) * maze->zz + z;
 	if(dist[here] > 0)
 	{
 		for(dd = 0; dd < 6; dd++)
@@ -1779,8 +1930,8 @@ int m3d_hint_move(MAZE *maze, int x, int y, int z, int d)
 		else if(best_rel >= 2) ret = best_rel;	/* MAZE_LEFT, _RIGHT, _UP, _DOWN have the same numbers */
 	}
 
-	sfree(dist);
-	sfree(queue);
+	free(dist);
+	free(queue);
 	return ret;
 }
 

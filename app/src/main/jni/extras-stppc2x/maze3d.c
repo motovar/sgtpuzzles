@@ -21,6 +21,7 @@
 #include <string.h>
 #include <assert.h>
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 
 #include "puzzles.h"
@@ -100,10 +101,11 @@ struct game_params {
 struct game_state {
 	MAZE *maze;
 	/*
-	 * Using chars here to save memory space in BIG games
-	 * a 5 x 5 x 5 has well over 250 moves
+	 * The original kept the position in chars "to save memory space in BIG
+	 * games" - which stops at 127, and there is no largest maze now.  (There
+	 * is one maze for all the states, so this is all a state takes.)
 	 */
-	char x, y, z;		/* Position */
+	int x, y, z;		/* Position */
 	char dir;		/* Direction I am facing */
 	char mark;		/* If marked  - 1 is marked 0 */
 	char target;		/* 0 is no target, 1 is on it, 2 is one away facing it */
@@ -169,6 +171,16 @@ static game_params *dup_params(const game_params *params)
     return ret;
 }
 
+/*
+ * A number from its digits, as far as an int goes: a longer one stays at the
+ * largest int (validate_params says what is wrong with such a size).
+ */
+static int add_digit(int value, int digit)
+{
+	if(value > (INT_MAX - digit) / 10) return INT_MAX;
+	return value * 10 + digit;
+}
+
 static void decode_params(game_params *params, char const *string)
 {
 	int mode;
@@ -186,7 +198,7 @@ static void decode_params(game_params *params, char const *string)
 
 	for(;*string;string++)
 	{
-		/* FIX: the numbers had no limit and overflowed for very long strings */
+		/* FIX: the numbers overflowed for very long strings (they have no largest size now) */
 		switch(mode) {
 		case 0:
 			if(tolower((unsigned char)*string) == 'x')
@@ -196,11 +208,8 @@ static void decode_params(game_params *params, char const *string)
 				mode = 3;
 				string--;
 			}
-			else if(params->xx < 100000)
-			{
-				params->xx *= 10;
-				params->xx += *string - '0';
-			}
+			else
+				params->xx = add_digit(params->xx, *string - '0');
 			break;
 		case 1:
 			if(tolower((unsigned char)*string) == 'x')
@@ -210,11 +219,8 @@ static void decode_params(game_params *params, char const *string)
 				mode = 3;
 				string--;
 			}
-			else if(params->yy < 100000)
-			{
-				params->yy *= 10;
-				params->yy += *string - '0';
-			}
+			else
+				params->yy = add_digit(params->yy, *string - '0');
 			break;
 		case 2:
 			if(!isdigit((unsigned char)*string))
@@ -222,11 +228,8 @@ static void decode_params(game_params *params, char const *string)
 				mode = 3;
 				string--;
 			}
-			else if(params->zz < 100000)
-			{
-				params->zz *= 10;
-				params->zz += *string - '0';
-			}
+			else
+				params->zz = add_digit(params->zz, *string - '0');
 			break;
 		case 3:
 			if(isdigit((unsigned char)*string))
@@ -313,8 +316,9 @@ static char *encode_maze(int xx, int yy, int zz, int targetd, int display, int i
 {
 	char buf[80];	/* FIX: the original used 20 characters, which is one short in the worst case */
 
+	/* (the original wrote the sizes modulo 100, as it never went above 20) */
 	sprintf(buf, "%dx%dx%d%c%c%c%d",
-		xx % 100, yy % 100, zz % 100,
+		xx, yy, zz,
 		encode_target(targetd),
 		encode_display(display),
 		isdouble ? 'd' : 's',
@@ -384,13 +388,28 @@ static config_item *game_configure(const game_params *params)
     return itms;
 }
 
+/*
+ * A size typed into the dialog: the digits at the start of it, a number that
+ * is too big for an int stays at the largest (atoi() can't be used for that).
+ * Nothing that looks like a number gives 0, which validate_params refuses.
+ */
+static int parse_size(const char *s)
+{
+    int v = 0;
+
+    while(*s == ' ' || *s == '\t') s++;
+    for(; isdigit((unsigned char)*s); s++)
+        v = add_digit(v, *s - '0');
+    return v;
+}
+
 static game_params *custom_params(const config_item *cfg)
 {
     game_params *pars = default_params();
 
-    pars->xx = atoi(cfg[0].u.string.sval);
-    pars->yy = atoi(cfg[1].u.string.sval);
-    pars->zz = atoi(cfg[2].u.string.sval);
+    pars->xx = parse_size(cfg[0].u.string.sval);
+    pars->yy = parse_size(cfg[1].u.string.sval);
+    pars->zz = parse_size(cfg[2].u.string.sval);
 
     pars->targetd  = cfg[3].u.choices.selected;
     pars->isdouble = cfg[4].u.boolean.bval;
@@ -403,12 +422,6 @@ static const char *validate_params(const game_params *params, bool full)
 {
     if( ((params->xx < 2) || (params->yy < 3)) && ((params->xx < 3) || (params->yy < 2)) )
         return("Minimum size is 3 x 2 x 1");
-    if( params->xx > MAX_DIM)
-        return("Width must not be >" STR(MAX_DIM));
-    if( params->yy > MAX_DIM)
-        return("Length must not be >" STR(MAX_DIM));
-    if( params->zz > MAX_DIM)
-        return("Height must not be >" STR(MAX_DIM));
     if( params->xx < 2)
         return("Width must be at least 2.");
     if( params->yy < 2)
@@ -416,7 +429,11 @@ static const char *validate_params(const game_params *params, bool full)
     if( params->zz < 1)
         return("Height must be at least 1.");
 
-    return NULL;
+    /*
+     * There is no largest size (the original stopped at 20 in each direction):
+     * the only thing that stops a maze is that there is no room for it.
+     */
+    return m3d_size_error(params->xx, params->yy, params->zz);
 }
 
 static char *new_game_desc(const game_params *params, random_state *rs,
@@ -473,7 +490,8 @@ static const char *validate_desc(const game_params *params, const char *desc)
 }
 
 
-#define ng_dim_s(x) if(x < 1) x = 1; if (x > 20) x = 20
+/* (the original also cut every size down to 20 here) */
+#define ng_dim_s(x) if(x < 1) x = 1
 
 static game_state *new_game(midend *me, const game_params *params, const char *desc)
 {
@@ -518,11 +536,21 @@ static game_state *new_game(midend *me, const game_params *params, const char *d
     state->maze = m3d_new(pars->xx, pars->yy, pars->zz,
 			    pars->targetd, pars->isdouble,
 			    pars->seed);
+    if(!state->maze)
+    {
+	/*
+	 * No room for a maze of this size.  validate_params() and validate_desc()
+	 * have looked at that already, so this is only if the memory has gone in
+	 * between: the smallest maze is better than a game that can't go on.
+	 */
+	state->maze = m3d_new(3, 2, 1, pars->targetd, pars->isdouble, pars->seed);
+    }
     assert(state->maze);
 
 
     /*
-     * getpos gets ints, I store chars, be careful!
+     * getpos gets ints; the direction, the mark and the target are chars
+     * in the state, they are small
      */
     m3d_getpos(state->maze, &x, &y, &z, &d, &m, &t, &moves, &rots);
     m3d_setmode(state->maze, pars->display);
@@ -857,6 +885,11 @@ static char *hint_game(const game_state *orig, const game_state *curr,
 		return NULL;
 	}
 	mv = m3d_hint_move(curr->maze, curr->x, curr->y, curr->z, curr->dir);
+	if(mv == -2)
+	{
+		*error = "Not enough memory to work out the way to the target";
+		return NULL;
+	}
 	if(mv < 0)
 	{
 		*error = "No way to the target found";
@@ -996,6 +1029,19 @@ static int col_wall(int dir, MAZEVIEW *view);
 #define SEE_DIST 8
 #define scale(p) (int)((p) * sz)
 
+/*
+ * The size (in pixels) of a text of len letters that is drawn at "size" (in
+ * units of the 450 x 450 picture) so that it is no wider than "avail" units:
+ * the letters of a variable width font are about half as wide as they are
+ * high.
+ */
+static int fit_size(double sz, int len, int size, int avail)
+{
+	double s = size;
+	if(len * 0.5 * s > avail) s = avail / (0.5 * len);
+	return scale(s);
+}
+
 static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldstate,
 			const game_state *state, int dir, const game_ui *ui,
 			float animtime, float flashtime)
@@ -1018,7 +1064,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
     int thread = -1;
     MAZEVIEW view;
     int targ=0;
-    char buf[32];
+    char buf[64];
     double sz = ((double)ds->tilesize) / 450.0;
     int mkl, mkh;
 
@@ -1102,8 +1148,9 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 
     draw_line(dr, scale(450), scale(235), scale(600), scale(235), COL_LINE);
 
-    snprintf(buf, 30, "Size - %d x %d x %d", view.size_x, view.size_y, view.size_z);
-    draw_text(dr, scale(525), scale(260), FONT_VARIABLE, scale(15), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, buf);
+    snprintf(buf, sizeof buf, "Size - %d x %d x %d", view.size_x, view.size_y, view.size_z);
+    /* (the panel is 150 wide: a size of many digits gets smaller letters) */
+    draw_text(dr, scale(525), scale(260), FONT_VARIABLE, fit_size(sz, (int)strlen(buf), 15, 146), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, buf);
 /*
  * A direction pointer or coordinates
  */
@@ -1567,7 +1614,14 @@ static void word_rect(drawing *dr, double sz, int left, int top, int width, int 
 	draw_line(dr, left+width, top+height, left, top+height, COL_LINE);
 	draw_line(dr, left, top+height, left, top, COL_LINE);
 
-	if(*word) draw_text(dr, left + (width/2), top + (height/2), FONT_FIXED, height-2, ALIGN_VCENTRE | ALIGN_HCENTRE, COL_LINE, word);
+	/* (the letters of a number of many digits get smaller, to stay in the box) */
+	if(*word)
+	{
+		int len = (int)strlen(word), size = height - 2;
+		if(len * 0.6 * size > width - 2) size = (int)((width - 2) / (0.6 * len));
+		if(size < 4) size = 4;
+		draw_text(dr, left + (width/2), top + (height/2), FONT_FIXED, size, ALIGN_VCENTRE | ALIGN_HCENTRE, COL_LINE, word);
+	}
 }
 
 	

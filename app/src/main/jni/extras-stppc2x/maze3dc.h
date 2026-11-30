@@ -9,6 +9,9 @@
  *    can't clash with other puzzles;
  *  - the file save/load and ASCII dump functions were dropped (unused);
  *  - m3d_hint_move() was added (shortest way to the target, for the hint);
+ *  - there is no largest size any more (the original stopped at 20 x 20 x 20),
+ *    see m3d_size_error();
+ *  - m3d_room() and m3d_size() were added, for the perspective view;
  *  - bug fixes noted in maze3dc.c.
  */
 #ifndef __MAZE3DC_H
@@ -24,16 +27,24 @@ typedef struct MAZEVIEW MAZEVIEW;
 
 
 /*
- * The maximum size of a maze - should not be too big
- * It uses 2 bytes per cell, so a 100 x 100 x 100 maze
- * would use 2 mega-bytes of RAM (and the rest)
- * It would also take a long time to generatem and
- * probably YEARS to solve
+ * There is no largest size.  A maze can have as many rooms as can be numbered
+ * (xx * yy * zz has to fit in an int) and as the memory of the device allows:
+ * a room takes 4 bytes, and the hint needs another 8 while it is worked out.
+ * The generator takes time in proportion to the number of rooms (60 x 60 x 60
+ * in 0.04 seconds).  The original refused anything above 20 x 20 x 20 because
+ * it was thought that this would "take YEARS to solve"; but the generator is
+ * linear and the solver (the hint) is a breadth first search, so that is not so.
  *
- * Even 20 x 20 x 20  takes a long time, but that is the max
- * for now
+ * m3d_size_error() says why a size can't be made (NULL if it can).
  */
-#define MAX_DIM 20
+const char *m3d_size_error(int xx, int yy, int zz);
+
+/*
+ * How many rooms ahead m3d_view() tells about (the picture of the original
+ * shows 8, and a straight run of rooms can be as long as the maze is).  The
+ * list in MAZEVIEW ends here.
+ */
+#define MAZE_VIEW_DEPTH 24
 
 
 /*
@@ -44,7 +55,7 @@ typedef struct MAZEVIEW MAZEVIEW;
 /*
  * The constructor - that creates the maze
  *
- * xx, yy, zz are the dimensions from 1 to 20,
+ * xx, yy, zz are the dimensions, 1 and up (see m3d_size_error()),
  *     the smallest maze hase dims 3,2,1
  * target is to decode if you want the target to be in the corner(default),
  *       edge, face or anywhere, use...
@@ -55,7 +66,8 @@ typedef struct MAZEVIEW MAZEVIEW;
  * seed is the seed for the number random generator.  The same seeds
  *     will generate the same maze.  0 is mapped to 1.
  *
- * Returns a new ponter to the maze if successful, NULL if not
+ * Returns a new ponter to the maze if successful, NULL if not (the size is
+ * not allowed, or the memory for it isn't there)
  */
 
 MAZE *m3d_new(int xx, int yy, int zz, int target, int isdouble, int seed);
@@ -134,8 +146,9 @@ int m3d_move(MAZE *maze, char move);
  * The shortest way to the target from the given position (x, y, z) when facing
  * in direction d (as in m3d_setpos).  It returns the single MAZE_* move
  * (forward, back, left, right, up or down) that is the next step, or -1 if
- * the target has already been reached or can't be reached.  It does not touch
- * the maze and doesn't look at where the maze thinks the user is.
+ * the target has already been reached or can't be reached, or -2 if there is
+ * not the memory for the search (it takes 8 bytes for each room).  It does not
+ * touch the maze and doesn't look at where the maze thinks the user is.
  */
 int m3d_hint_move(MAZE *maze, int x, int y, int z, int d);
 
@@ -175,7 +188,7 @@ void m3d_setmode(MAZE *maze, long mode);
  */
 struct MAZEVIEW {
 	int size_x, size_y, size_z; /* The size of the maze */
-	char distance;	/* As far as you can see, this is (for now) max of 10 */
+	char distance;	/* As far as you can see: the rooms in cell[] below, at most MAZE_VIEW_DEPTH + 1 */
 	char compass[6]; /* The compass positions (index being relative positions) */
 	double howfar; /* The direct distance from the target as crow flies */
 	char direction[8]; /* The direct direction hint as a string */
@@ -185,8 +198,8 @@ struct MAZEVIEW {
 		char d_thread;	/* relative direction of thread */
 		char mark;	/* Set for marked */
 		char target;	/* Set for target */
-	} cell[MAX_DIM + 1];
-	char x, y, z;	/* The position in the maze */
+	} cell[MAZE_VIEW_DEPTH + 1];
+	int x, y, z;	/* The position in the maze */
 	long moves;	/* The total number of moves to date */
 	long marks;	/* The total number of markers to date */
 	long rotations;	/* The total number of rotations to date */
