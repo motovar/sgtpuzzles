@@ -15,10 +15,14 @@ don't forget to look up and down too! You stand inside the maze and see
 the passage in front of you in perspective; you can look up, down, left
 and right, roll your head sideways, and walk forwards or backwards along
 the passage you are looking down. Your objective is to reach the target,
-which shows up as a yellow disc at the end of a passage when you can see
-it.</p>
+which shows up as a yellow disc (in the <em>Real 3D</em> view a golden ball)
+at the end of a passage when you can see it. The picture can be drawn in
+two ways, <a href="#maze3d-views">Classic</a> and
+<a href="#maze3d-views">Real 3D</a>, as the preference <em>View</em>
+says.</p>
 <h2 id="maze3d-picture">What you see</h2>
-<p>The big square on the left is the view along the passage you are
+<p>(This is the Classic view; the <a href="#maze3d-views">Real 3D</a> view is
+described below.) The big square on the left is the view along the passage you are
 facing: the walls, the floor and the ceiling of every cell you can see
 (up to eight cells ahead) are drawn in perspective, and a passage that
 is open to a side is drawn as an opening. The colour of a wall depends
@@ -40,6 +44,44 @@ forwards and backwards, from where you stand) the letter of the compass
 direction it points to &ndash; N, S, W, E, U (up, towards the ceiling of
 the whole maze) or D (down).</li>
 </ul>
+<h2 id="maze3d-views">Two views: Classic and Real 3D</h2>
+<p>The preference <em>View</em> (in the preferences of the game) chooses how
+the big square is drawn. It is only the picture that changes: the maze, the
+panel, the controls, <em>Solve</em> and <em>Show next step</em>, undo, a saved
+game and the number of a game are the same in both views, and you can switch
+between them at any time, in the middle of a game too.</p>
+<dl>
+    <dt>Classic</dt>
+    <dd>The drawing that the game has always had, and the default: the
+        passage as a tunnel of rectangles, up to eight cells ahead, as
+        described above.</dd>
+    <dt>Real 3D</dt>
+    <dd>What you would really see. You stand a little behind the middle of
+        your cell, so that its four walls fill the edges of the picture, the
+        cells are cubes, and every wall is drawn the way a camera sees it:
+        a true perspective, in which an opening to the side, up or down is
+        seen as it is, and what lies behind an opening or round a corner is
+        seen through the opening and cut to its shape. You see as far as the
+        maze lets you (a straight passage 40 cells long is seen to its end);
+        walls grow darker and bluer with the distance, like in a fog, and
+        what is too far away to tell is the colour of the fog.
+        The walls have the same colours as in the Classic view (green for
+        north and south, red for east and west, blue for up and down) and a
+        floor is darker than a ceiling and the side walls, so you can tell
+        which way is up even when you have rolled over.
+        <ul>
+        <li>A cell that you have marked is outlined in cream, with a cross on
+            each of its walls (an opening of it is outlined, without a
+            cross).</li>
+        <li>The thread of <em>Solve</em> is a yellow tube that runs along the
+            floor from cell to cell, and bends where the way does; the
+            direction to take next still lights up in the compass.</li>
+        <li>The target is a golden ball in the middle of its cell; when you
+            are in that cell the ball fills the picture. It flashes, as in
+            the Classic view, when you face it from one step away and when
+            you reach it.</li>
+        </ul></dd>
+</dl>
 <h2 id="maze3d-controls">Controls</h2>
 <p>Touch the picture:</p>
 <ul>
@@ -75,6 +117,12 @@ lights up in yellow in the compass); using it again hides the thread.</li>
 the target for you: it turns you towards the way to go, or walks one
 cell. It is a move like any other, so you can undo it.</li>
 </ul>
+<h2 id="maze3d-preferences">Maze 3D preferences</h2>
+<dl>
+    <dt>View</dt>
+    <dd><em>Classic</em> (the default) or <em>Real 3D</em>, as described
+        <a href="#maze3d-views">above</a>.</dd>
+</dl>
 <h2 id="maze3d-parameters">Maze 3D parameters</h2>
 <p>These parameters are available from the ‘Custom…’ option on the
 ‘Type’ menu.</p>

@@ -172,6 +172,35 @@ int m3d_view(MAZE *maze, MAZEVIEW *view);
 
 
 /*
+ * What the perspective view needs to know about the rooms (it only reads).
+ *
+ * m3d_size() gives the size of the maze.
+ *
+ * m3d_room() tells about the room at (x, y, z): the walls that it has (the bit
+ * (1 << c) is set when there is a wall on the side of the compass direction c,
+ * one of MAZE_C_*), and
+ *   MAZE_ROOM_UNBUILT  the room was never built (the generator of the original
+ *                      leaves some out, see m3d_new) - it has no walls in the
+ *                      maze, but nobody can get in, so take them as all there;
+ *   MAZE_ROOM_TARGET   this is the target;
+ *   MAZE_ROOM_MARK     a mark was put here by the user;
+ *   MAZE_ROOM_THREAD   there is a thread (the way to the target that "Solve"
+ *                      shows) and it leaves the room by the compass direction
+ *                      MAZE_ROOM_THREAD_DIR().
+ * It returns -1 if the place is not in the maze.
+ */
+void m3d_size(MAZE *maze, int *xx, int *yy, int *zz);
+int m3d_room(MAZE *maze, int x, int y, int z);
+
+#define MAZE_ROOM_WALLS 0x3f
+#define MAZE_ROOM_UNBUILT 0x40
+#define MAZE_ROOM_TARGET 0x80
+#define MAZE_ROOM_MARK 0x100
+#define MAZE_ROOM_THREAD 0x200
+#define MAZE_ROOM_THREAD_DIR(r) (((r) >> 10) & 7)
+
+
+/*
  * The maze structure has a miscellaneous mode field which
  * it maze3dc does not use itself, but is there for front enders.
  * You can set it and get it with setmode and getmode, it also

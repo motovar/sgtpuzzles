@@ -26,6 +26,7 @@
 
 #include "puzzles.h"
 #include "maze3dc.h"
+#include "maze3dr.h"
 
 #define PREFERRED_TILE_SIZE 450
 #define ANIM_TIME 0.1
@@ -73,6 +74,15 @@ enum {
 #define COL_W COL_E
 
 /*
+ * The colours of the perspective ("Real 3D") view (maze3dr.c) follow the ones
+ * above in the list of colours: the first is COL_3D.  They are not in the enum
+ * because the tool that makes the list of the colours of each puzzle for the
+ * Android app reads the first enum of the file - and the app does not change
+ * them at night (BackendName.isNightExactColour), as they are a picture.
+ */
+#define COL_3D NCOLOURS
+
+/*
 #define COL_N COL_WALL
 #define COL_S COL_WALL
 #define COL_E COL_WALL
@@ -82,12 +92,11 @@ enum {
  */
 
 /*
- * I do not use this at the moment
- * It is required to force a call of changed_state()
- *
+ * The only thing here is the preference View.  The game_ui is also required to
+ * force a call of changed_state().
  */
 struct game_ui {
-	int dummy;	/* Dummy variable */
+	int view3d;	/* View: 0 the classic drawing, 1 the perspective ("Real 3D") picture */
 };
 
 struct game_params {
@@ -611,13 +620,42 @@ static char *game_text_format(const game_state *state)
 static game_ui *new_ui(const game_state *state)
 {
    game_ui *ui = snew(game_ui);
-   ui->dummy = 0;
+   ui->view3d = 0;		/* the classic drawing is what the game always had */
    return ui;
 }
 
 static void free_ui(game_ui *ui)
 {
 	sfree(ui);
+}
+
+/*
+ * The preference View: the drawing that the game has always had, or what you
+ * would see - the same maze, the same moves, the same state, only the picture
+ * is made in a different way (maze3dr.c).
+ */
+enum { PREF_VIEW, N_PREF_ITEMS };
+
+static config_item *get_prefs(game_ui *ui)
+{
+	config_item *ret = snewn(N_PREF_ITEMS + 1, config_item);
+
+	ret[PREF_VIEW].name = "View";
+	ret[PREF_VIEW].kw = "view";
+	ret[PREF_VIEW].type = C_CHOICES;
+	ret[PREF_VIEW].u.choices.choicenames = ":Classic:Real 3D";
+	ret[PREF_VIEW].u.choices.choicekws = ":classic:3d";
+	ret[PREF_VIEW].u.choices.selected = ui->view3d;
+
+	ret[N_PREF_ITEMS].name = NULL;
+	ret[N_PREF_ITEMS].type = C_END;
+
+	return ret;
+}
+
+static void set_prefs(game_ui *ui, const config_item *cfg)
+{
+	ui->view3d = (cfg[PREF_VIEW].u.choices.selected == 1);
 }
 
 static char *encode_ui(const game_ui *ui)
@@ -690,6 +728,8 @@ static bool game_changed_state(game_ui *ui, const game_state *oldstate,
 struct game_drawstate {
     int tilesize;
     int targrad;
+    int targx, targy;	/* where the target was seen last (the middle of its ball) - for the flash when it is reached */
+    M3DR *r3d;		/* what the perspective view keeps between the pictures */
 };
 
 static char *interpret_move(const game_state *state, game_ui *ui, const game_drawstate *ds,
@@ -928,7 +968,7 @@ static void game_set_size(drawing *dr, game_drawstate *ds,
 #define RGB_B(r,i) (r[((i) * 3) + 2])
 static float *game_colours(frontend *fe, int *ncolours)
 {
-    float *ret = snewn(3 * NCOLOURS, float);
+    float *ret = snewn(3 * (NCOLOURS + M3DR_NCOLOURS), float);
 
     frontend_default_colour(fe, &ret[COL_BACKGROUND * 3]);
 
@@ -997,7 +1037,10 @@ static float *game_colours(frontend *fe, int *ncolours)
     RGB_G(ret, COL_FOG) = 0.7;
     RGB_B(ret, COL_FOG) = 0.7;
 
-    *ncolours = NCOLOURS;
+    /* the colours of the perspective view */
+    m3dr_palette(ret + 3 * COL_3D);
+
+    *ncolours = NCOLOURS + M3DR_NCOLOURS;
     return ret;
 }
 
@@ -1007,12 +1050,15 @@ static game_drawstate *game_new_drawstate(drawing *dr, const game_state *state)
 
     ds->tilesize = 0;
     ds->targrad = 0;
+    ds->targx = ds->targy = 225;
+    ds->r3d = m3dr_new();
 
     return ds;
 }
 
 static void game_free_drawstate(drawing *dr, game_drawstate *ds)
 {
+    m3dr_free(ds->r3d);
     sfree(ds);
 }
 
@@ -1040,6 +1086,78 @@ static int fit_size(double sz, int len, int size, int avail)
 	double s = size;
 	if(len * 0.5 * s > avail) s = avail / (0.5 * len);
 	return scale(s);
+}
+
+/*
+ * The perspective ("Real 3D") picture.  maze3dr.c works out what is seen, as
+ * polygons and lines in the 450 x 450 units of the picture; these hand them to
+ * the drawing, sz pixels to the unit.
+ */
+struct sink3d {
+	drawing *dr;
+	double sz;
+};
+
+static void sink3d_polygon(void *ctx, const double *xy, int n, int fill, int outline,
+			   int x, int y, int z, int what)
+{
+	struct sink3d *s = (struct sink3d *)ctx;
+	int c[2 * 200], i;
+
+	(void)x; (void)y; (void)z; (void)what;
+	if(n > 200) n = 200;
+	for(i = 0; i < 2 * n; i++)
+		c[i] = (int)floor(xy[i] * s->sz + 0.5);
+	draw_polygon(s->dr, c, n, fill, outline);
+}
+
+static void sink3d_line(void *ctx, double x1, double y1, double x2, double y2,
+			double width, int colour)
+{
+	struct sink3d *s = (struct sink3d *)ctx;
+	double th = width * s->sz, dx, dy, len;
+
+	x1 *= s->sz; y1 *= s->sz; x2 *= s->sz; y2 *= s->sz;
+	dx = x2 - x1;
+	dy = y2 - y1;
+	len = sqrt(dx * dx + dy * dy);
+	if(th >= 3 && len > 0)
+	{
+		/* (a thick line has square ends, so that the lines of a corner meet) */
+		double ex = dx / len * th / 2, ey = dy / len * th / 2;
+		x1 -= ex; y1 -= ey; x2 += ex; y2 += ey;
+	}
+	draw_thick_line(s->dr, (float)th, (float)x1, (float)y1, (float)x2, (float)y2, colour);
+}
+
+static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state,
+			const MAZEVIEW *view, double sz, int thread_on)
+{
+	struct sink3d s;
+	m3dr_sink sink;
+	m3dr_info info;
+
+	s.dr = dr;
+	s.sz = sz;
+	sink.ctx = &s;
+	sink.polygon = sink3d_polygon;
+	sink.line = sink3d_line;
+
+	/* (the picture is square, and the outline of a polygon must not go over the edge of it) */
+	clip(dr, 0, 0, scale(450), scale(450));
+	m3dr_draw(ds->r3d, state->maze, view, thread_on, COL_3D, &sink, &info);
+	unclip(dr);
+
+	/* where the ball of the target is, for the flash when it is reached */
+	if(info.target_seen)
+	{
+		int r = (int)(info.target_r + 0.5);
+		if(r < 1) r = 1;
+		if(r > 224) r = 224;
+		ds->targx = (int)(info.target_x + 0.5);
+		ds->targy = (int)(info.target_y + 0.5);
+		ds->targrad = 225 - r;
+	}
 }
 
 static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldstate,
@@ -1098,9 +1216,9 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 			colline = COL_WHITE;
 		else
 			colline = COL_TARGET;
-		draw_circle(dr, scale(225), scale(225), radius, colline, COL_LINE);
+		draw_circle(dr, scale(ds->targx), scale(ds->targy), radius, colline, COL_LINE);
 		
-    		draw_update(dr, scale(225)-radius, scale(225)-radius, radius*2+1, radius*2+1);
+    		draw_update(dr, scale(ds->targx)-radius, scale(ds->targy)-radius, radius*2+1, radius*2+1);
 	}
 	return;
     }
@@ -1202,8 +1320,21 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 
    
 
+    /*
+     * The picture is made as the View preference says: here what you would see
+     * (everything else is the same, the panel and the state) ...
+     */
+    if(ui && ui->view3d)
+    {
+	draw_view3d(dr, ds, state, &view, sz, thread > -1);
+	draw_line(dr, scale(450), 0, scale(450), scale(450), COL_LINE);
+	draw_update(dr, 0, 0, scale(600), scale(450));
+	return;
+    }
+
+    /* ... and here the drawing that the game has always had */
     mazedraw_square(dr, sz, 0, col_wall(MAZE_D_F, &view));
-   
+
     if(view.distance)
     {
     	if(view.distance > 8)
@@ -1245,6 +1376,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
         {
 		targ = (d_l[a] + d_l[b]) / 2;
 		ds->targrad = targ;
+		ds->targx = ds->targy = 225;	/* (the flash of the win is where the ball is) */
 	}
 
 	/* First the walls of the trajectories */
@@ -1668,7 +1800,7 @@ const struct game thegame = {
     free_game,
     true, solve_game,
     false, game_can_format_as_text_now, game_text_format,
-    NULL, NULL, /* get_prefs, set_prefs */
+    get_prefs, set_prefs,
     new_ui,
     free_ui,
     encode_ui,

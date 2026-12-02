@@ -11,7 +11,9 @@ puzzle(mosco
   DESCRIPTION "Magic arrow tile puzzle"
   OBJECTIVE "Lay an arrow on every tile so that each clue says how many arrows point at it.")
 
-# The maze library that Maze 3D is built on.
-set(puzzle_sources ${puzzle_sources} ${CMAKE_CURRENT_SOURCE_DIR}/maze3dc.c)
+# The maze library that Maze 3D is built on, and the code of its perspective ("Real 3D") view.
+set(puzzle_sources ${puzzle_sources}
+  ${CMAKE_CURRENT_SOURCE_DIR}/maze3dc.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/maze3dr.c)
 
 export_variables_to_parent_scope()

@@ -1756,6 +1756,34 @@ int m3d_view(MAZE *maze, MAZEVIEW *view)
 }
 
 
+/*
+ * What the perspective view reads (see maze3dc.h).  The bits of the walls are
+ * in the order of the compass directions, so they are given as they are.
+ */
+void m3d_size(MAZE *maze, int *xx, int *yy, int *zz)
+{
+	*xx = maze->xx;
+	*yy = maze->yy;
+	*zz = maze->zz;
+}
+
+int m3d_room(MAZE *maze, int x, int y, int z)
+{
+	MAZECELL ord;
+	int r;
+
+	if(x < 0 || x >= maze->xx || y < 0 || y >= maze->yy || z < 0 || z >= maze->zz)
+		return -1;
+	ord = *mazecell(maze, x, y, z);
+	r = (int)(ord & SOL_BIT);
+	if(ord & INIT_BIT) r |= MAZE_ROOM_UNBUILT;
+	if(ord & TARG_BIT) r |= MAZE_ROOM_TARGET;
+	if(ord & PEBBLE_BIT) r |= MAZE_ROOM_MARK;
+	if(ord & 0x400) r |= MAZE_ROOM_THREAD | ((int)((ord & THREAD_BIT) >> 11) << 10);
+	return r;
+}
+
+
 /* Getmode and setmode do just that */
 
 long m3d_getmode(MAZE *maze)

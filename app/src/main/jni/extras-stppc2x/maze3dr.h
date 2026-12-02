@@ -1,0 +1,73 @@
+/*
+ * maze3dr.h - the perspective ("3D") picture of Maze 3D.
+ *
+ * Written for the Android port of Maze 3D; it is not part of the original.
+ *
+ * The original draws what is in front of you as a tunnel from a fixed table of
+ * rectangles.  This draws what you would see: the eye is a little behind the
+ * room you are in (so that the four walls of that room fill the edges of the
+ * picture), the rooms are cubes, and every wall is projected the way a camera
+ * does it.  The picture is made by "portals": the first room is drawn through
+ * the whole picture; where one of its sides is open the room behind it is
+ * drawn through the opening (cut to the shape of the opening) and so on, so
+ * what is seen through a side opening, or behind a corner, is right and nothing
+ * needs sorting - every point of the picture belongs to the one wall that the
+ * ray through it meets first.
+ *
+ * The code does not draw itself: it calls the functions of a m3dr_sink, which
+ * lets it be tested without a screen.  The picture is 450 x 450 units.
+ */
+#ifndef __MAZE3DR_H
+#define __MAZE3DR_H
+
+#include "maze3dc.h"
+
+/*
+ * The colours of the picture.  The game puts the M3DR_NCOLOURS colours that
+ * m3dr_palette() makes (three floats, red, green, blue, for each) in its list
+ * and gives the index of the first of them to m3dr_draw() as colbase.
+ */
+#define M3DR_LEVELS 12
+#define M3DR_NCOLOURS (M3DR_LEVELS * 12 + M3DR_LEVELS + 8)
+void m3dr_palette(float *rgb);
+
+typedef struct M3DR M3DR;
+
+/* The renderer keeps its lists between pictures; it needs to be made once. */
+M3DR *m3dr_new(void);
+void m3dr_free(M3DR *r);
+
+/*
+ * What is drawn goes through these.  "what" says what the polygon is: the
+ * wall of the room (x, y, z) on its relative side 0 to 5 (MAZE_D_*), or one of
+ * the M3DR_ values below (then x, y, z are the room that it belongs to).
+ */
+#define M3DR_FOG 6	/* the end of what is shown (an opening far away, or too many rooms) */
+#define M3DR_BACKGROUND 7	/* all of the picture, drawn first */
+#define M3DR_TARGET 8	/* the target (a ball) */
+#define M3DR_THREAD 9	/* a bit of the thread of Solve */
+typedef struct m3dr_sink {
+	void *ctx;
+	void (*polygon)(void *ctx, const double *xy, int n, int fill, int outline,
+			int x, int y, int z, int what);
+	/* width is 1 for the thinnest line */
+	void (*line)(void *ctx, double x1, double y1, double x2, double y2,
+		     double width, int colour);
+} m3dr_sink;
+
+typedef struct m3dr_info {
+	int target_seen;	/* the target is in the picture (the nearest of it) ... */
+	double target_x, target_y, target_r;	/* ... and this is where its ball is and how big */
+	int visits;		/* the rooms that were drawn (a room that is seen in more ways counts more than once) */
+	int truncated;		/* something far away or too much was left out, and filled with the fog */
+} m3dr_info;
+
+/*
+ * Draws the picture of the room where the maze is (view is what m3d_view() made
+ * of it: the position and which way each side of the picture is on the compass).
+ * With thread_on the thread of Solve is drawn as well.
+ */
+void m3dr_draw(M3DR *r, MAZE *maze, const MAZEVIEW *view, int thread_on,
+	       int colbase, const m3dr_sink *sink, m3dr_info *info);
+
+#endif

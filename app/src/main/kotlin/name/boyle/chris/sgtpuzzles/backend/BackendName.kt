@@ -154,8 +154,13 @@ sealed class BackendName(
     /**
      * Colours of the extra graphics themes of Sokoban (Classic, Yoshi skins) are full-colour pictures
      * and must not be converted for night mode at all (the Original theme uses colours below 12).
+     * The same goes for the perspective ("Real 3D") view of Maze 3D: its palette (the lit walls, the
+     * fog, the thread, the ball of the target) follows the 11 colours of the classic drawing, so it is
+     * every colour from 11 on - a picture whose shades of grey to blue in the distance are all there is
+     * to see the depth by.
      */
-    fun isNightExactColour(index: Int): Boolean = this === SOKOBAN && index >= 12
+    fun isNightExactColour(index: Int): Boolean =
+        (this === SOKOBAN && index >= 12) || (this === MAZE3D && index >= 11)
 
     private val swapLRName by lazy { PrefsConstants.SWAP_L_R_PREFIX + this }
 
