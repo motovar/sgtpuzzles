@@ -11,7 +11,12 @@ with Pillow for the icons).
   (`STUBSEED=<n>`, or `STUBSEED=time`).
 * `tests/smoke.c` - plays each preset and a number of seeds with the hint until the game is solved, also tries Solve.
 * `tests/evfuzz.c` - random key/mouse/undo/redo/restart/serialise/new game events (use with ASAN; the leak in
-  `newgame_undo_deserialise_check` of the midend is in `lsan.supp`).
+  `newgame_undo_deserialise_check` of the midend is in `lsan.supp`: `LSAN_OPTIONS=suppressions=$PWD/lsan.supp`).
+  `EVPREFS="view:1"` sets preferences of the game after every new game (keyword:number, for a choice the number of the
+  choice from 0) and `EVPREFS=random` switches them at random between the events; `EVCHECK=1` draws through a
+  drawing API that checks every call instead of the one that draws nothing (colour numbers of the game, an outline colour for
+  polygons and circles, finite numbers, drawing only between start_draw and end_draw, clip and unclip that match),
+  `EVCHECK=bounds` also wants everything inside the window (3 pixels for outlines, a thick line may go over by its width).
 * `tests/orient.c` - does the parameter string of every preset survive the automatic orientation of the app
   (`GamePlay.orientGameType` swaps `<number>x<number>` when the screen has the other orientation)? Build it as
   the game file's test (`nb.sh prog <game> <game.c> tests/orient.c orient_<game>`, without `-include extras-quiet.h`,
@@ -47,6 +52,20 @@ with Pillow for the icons).
   - `tests/m3dbig.c`: the game ID with big numbers, what `validate_params` says about sizes that can't be made, what the
     dialog does with a typed size (overflow, garbage), games of 300x300x1 and 64x64x64 made and checked.
   - `evfuzz` with `EVPARAMS="100x100x1,60x60x60,37x41x5cws"` plays big mazes through the midend under ASAN.
+  - `tests/m3dview.c` (build it with `tests/empty.c` as the game file, it includes `maze3dc.c` and `maze3dr.c`): the
+    perspective view of `maze3dr.c`, drawn into a recording sink and a small software rasteriser (900 x 900).
+    `m3dview ray [seeds]` is the proof: for every picture (9 sizes up to 200x200x4 with and without double routes,
+    6 places each, all 24 orientations) a ray is cast through a grid of points of the picture (with an offset, so that no
+    point is exactly on the line between two windows) by a plain walk through the rooms that has nothing of the renderer,
+    and the wall that it meets first - its room and its side - must be the one polygon that covers the point (and no
+    point may be left to the fog); `m3dview frames` checks the table of the 24 orientations of the original against turns
+    done with vectors (and that right = forward x up); `m3dview perf` finds the worst places in 8 mazes and times them
+    (and how many rooms are drawn); `m3dview png <dir> <x> <y> <z> <target> <double> <seed> [moves [solve]]` writes
+    pictures (`PPM`, convert them) after moves f,b,l,r,u,d,c,a,t,m,h(hint). Of the whole game, in both views, look with
+    `icons/icontool OUT.txt 600 8x8x8#7 pref:view:1 step step step` and `python3 icons/frame.py --zoom 1 OUT.png OUT.txt`
+    (a space is the key that marks in this game, `5` walks forward; `pref:<keyword>:<number>` is an event of icontool).
+    To see that the classic view draws what it drew, build `icontool` from the game as it was (`git show <commit>:<path>`
+    into a directory, `XSRC=<that>/maze3dc.c`) and compare the recorded files without the `PALETTE` line.
 * `icons/icontool.c` + `icons/render.py` - records what a game draws and renders the day and night icons;
   `icons/frame.py` renders the whole last frame (any shape, clips honoured, `--strip` puts several side by side,
   `--night --keep <colour indices>`), to look at a game at a point of an animation (`... key:523 timer:0.1`).

@@ -4,6 +4,8 @@
  *
  *   icontool OUT.txt SIZE GAMEID [event ...]
  *     events:  key:<code>  mouse:<x>:<y>:<button>  step  solve  undo  timer:<seconds>
+ *              pref:<keyword>:<number>  (a preference of the game, for a choice the number of the choice from 0:
+ *              pref:view:1 is Real 3D in Maze 3D)
  *              (codes are decimal; button = key code with LEFT_BUTTON etc. from puzzles.h)
  */
 #include <stdio.h>
@@ -107,6 +109,22 @@ int main(int argc, char **argv)
             midend_process_key(me, 0, 0, 'u');
         } else if (!strncmp(e, "timer:", 6)) {
             midend_timer(me, (float)atof(e + 6));
+        } else if (!strncmp(e, "pref:", 5)) {
+            char kw[64]; int val; config_item *cfg, *it; char *title; const char *msg; int found = 0;
+            if (sscanf(e + 5, "%63[^:]:%d", kw, &val) != 2) { fprintf(stderr, "bad %s\n", e); return 1; }
+            cfg = midend_get_config(me, CFG_PREFS, &title);
+            for (it = cfg; it && it->type != C_END; it++)
+                if (it->kw && !strcmp(it->kw, kw)) {
+                    if (it->type == C_CHOICES) it->u.choices.selected = val;
+                    else if (it->type == C_BOOLEAN) it->u.boolean.bval = val != 0;
+                    else if (it->type == C_STRING) { sfree(it->u.string.sval); it->u.string.sval = dupstr(e + 5 + strlen(kw) + 1); }
+                    found = 1;
+                }
+            if (!found) { fprintf(stderr, "no preference %s\n", kw); return 1; }
+            msg = midend_set_config(me, CFG_PREFS, cfg);
+            if (msg) { fprintf(stderr, "preference: %s\n", msg); return 1; }
+            free_cfg(cfg);
+            midend_force_redraw(me);
         } else {
             fprintf(stderr, "unknown event %s\n", e); return 1;
         }
