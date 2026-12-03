@@ -6,6 +6,8 @@
  *     events:  key:<code>  mouse:<x>:<y>:<button>  step  solve  undo  timer:<seconds>
  *              pref:<keyword>:<number>  (a preference of the game, for a choice the number of the choice from 0:
  *              pref:view:1 is Real 3D in Maze 3D)
+ *              room:<w>:<h>  (the view of the app has this size; the puzzle is sized again to fit it - without a room
+ *              event the room is SIZE x SIZE and a game that looks at the proportions of the room is told nothing)
  *              (codes are decimal; button = key code with LEFT_BUTTON etc. from puzzles.h)
  */
 #include <stdio.h>
@@ -15,6 +17,15 @@
 
 extern const game GAMESYM;
 static FILE *out;
+
+/*
+ * The room the game has (the view of the app): a game that has a layout for a tall room and another for a wide
+ * one (Maze 3D) reads it from these two, which the Android front end sets before it sizes the puzzle (android.c).
+ * They are weak: only the games that have them are affected, and without a room event they are 0 (not said).
+ */
+extern int android_room_w __attribute__((weak));
+extern int android_room_h __attribute__((weak));
+static int room_w, room_h, room_given;
 
 static void r_text(drawing *dr, int x, int y, int ft, int fs, int al, int col, const char *t)
 { fprintf(out, "T %d %d %d %d %d %d %s\n", x, y, ft, fs, al, col, t); }
@@ -67,6 +78,15 @@ void frontend_default_colour(frontend *fe, float *output)
     output[0] = output[1] = output[2] = 0.8F;    /* #cccccc, as the app's day background */
 }
 
+/* size the puzzle as the app does after a preference has changed or the view has changed */
+static void resize(midend *me, int side)
+{
+    int w = room_given ? room_w : side, h = room_given ? room_h : side;
+    if (&android_room_w) { android_room_w = room_given ? room_w : 0; android_room_h = room_given ? room_h : 0; }
+    midend_size(me, &w, &h, true, 1.0);
+    fprintf(out, "SIZE %d %d\n", w, h);
+}
+
 int main(int argc, char **argv)
 {
     midend *me;
@@ -83,8 +103,7 @@ int main(int argc, char **argv)
     err = midend_game_id(me, argv[3]);
     if (err) { fprintf(stderr, "game id: %s\n", err); return 1; }
     midend_new_game(me);
-    midend_size(me, &w, &h, true, 1.0);
-    fprintf(out, "SIZE %d %d\n", w, h);
+    resize(me, w);
     col = midend_colours(me, &ncol);
     fprintf(out, "PALETTE %d", ncol);
     for (i = 0; i < 3 * ncol; i++) fprintf(out, " %.6f", col[i]);
@@ -124,6 +143,12 @@ int main(int argc, char **argv)
             msg = midend_set_config(me, CFG_PREFS, cfg);
             if (msg) { fprintf(stderr, "preference: %s\n", msg); return 1; }
             free_cfg(cfg);
+            resize(me, atoi(argv[2]));
+            midend_force_redraw(me);
+        } else if (!strncmp(e, "room:", 5)) {
+            if (sscanf(e + 5, "%d:%d", &room_w, &room_h) != 2) { fprintf(stderr, "bad %s\n", e); return 1; }
+            room_given = 1;
+            resize(me, atoi(argv[2]));
             midend_force_redraw(me);
         } else {
             fprintf(stderr, "unknown event %s\n", e); return 1;
