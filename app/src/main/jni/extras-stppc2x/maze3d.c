@@ -32,6 +32,30 @@
 #define ANIM_TIME 0.1
 #define INSTRUCTION_TEXT_SIZE 13
 
+/*
+ * Where the information (the counts, the target, the compass) is.  The picture
+ * is 450 x 450 units and is always in the top left corner.  Beside it (the
+ * layout that the game always had: 600 x 450, the panel is 150 wide) is right
+ * for a room that is wider than it is high, but on a phone that is held upright
+ * the width is all there is and the panel takes a quarter of it, so there the
+ * information is put below the picture (450 x 450 + BELOW_H) and the picture
+ * has the whole width.  The preference Information says which one (Automatic
+ * takes the one that gives the bigger picture in the room the front end says
+ * that there is).
+ */
+#define BELOW_H 112
+enum { LAYOUT_BESIDE, LAYOUT_BELOW };
+enum { PANEL_AUTO, PANEL_BESIDE, PANEL_BELOW };
+
+/*
+ * The Android front end tells how much room the puzzle has (the size of the
+ * view, in any one unit) before it sizes the puzzle (android.c).  These are
+ * weak so that any other front end - the tests - needn't have them: 0 is "not
+ * said".
+ */
+extern int android_room_w, android_room_h;
+int android_room_w __attribute__((weak)), android_room_h __attribute__((weak));
+
 enum {
     COL_BACKGROUND,
     COL_WHITE,
@@ -92,11 +116,12 @@ enum {
  */
 
 /*
- * The only thing here is the preference View.  The game_ui is also required to
- * force a call of changed_state().
+ * The preferences (View, Information); the game_ui is also required to force a
+ * call of changed_state().
  */
 struct game_ui {
 	int view3d;	/* View: 0 the classic drawing, 1 the perspective ("Real 3D") picture */
+	int panel;	/* Information: PANEL_AUTO, PANEL_BESIDE or PANEL_BELOW */
 };
 
 struct game_params {
@@ -621,6 +646,7 @@ static game_ui *new_ui(const game_state *state)
 {
    game_ui *ui = snew(game_ui);
    ui->view3d = 0;		/* the classic drawing is what the game always had */
+   ui->panel = PANEL_AUTO;
    return ui;
 }
 
@@ -634,7 +660,7 @@ static void free_ui(game_ui *ui)
  * would see - the same maze, the same moves, the same state, only the picture
  * is made in a different way (maze3dr.c).
  */
-enum { PREF_VIEW, N_PREF_ITEMS };
+enum { PREF_VIEW, PREF_PANEL, N_PREF_ITEMS };
 
 static config_item *get_prefs(game_ui *ui)
 {
@@ -647,6 +673,13 @@ static config_item *get_prefs(game_ui *ui)
 	ret[PREF_VIEW].u.choices.choicekws = ":classic:3d";
 	ret[PREF_VIEW].u.choices.selected = ui->view3d;
 
+	ret[PREF_PANEL].name = "Information";
+	ret[PREF_PANEL].kw = "panel";
+	ret[PREF_PANEL].type = C_CHOICES;
+	ret[PREF_PANEL].u.choices.choicenames = ":Automatic:Beside the picture:Below the picture";
+	ret[PREF_PANEL].u.choices.choicekws = ":auto:beside:below";
+	ret[PREF_PANEL].u.choices.selected = ui->panel;
+
 	ret[N_PREF_ITEMS].name = NULL;
 	ret[N_PREF_ITEMS].type = C_END;
 
@@ -656,6 +689,8 @@ static config_item *get_prefs(game_ui *ui)
 static void set_prefs(game_ui *ui, const config_item *cfg)
 {
 	ui->view3d = (cfg[PREF_VIEW].u.choices.selected == 1);
+	ui->panel = cfg[PREF_PANEL].u.choices.selected;
+	if(ui->panel < PANEL_AUTO || ui->panel > PANEL_BELOW) ui->panel = PANEL_AUTO;
 }
 
 static char *encode_ui(const game_ui *ui)
@@ -949,12 +984,49 @@ static int game_status(const game_state *state)
  * Drawing routines.
  */
 
+/*
+ * The layout: where the information is (see BELOW_H).  It is worked out from the
+ * preference and from the room that the front end said that there is, and both
+ * are the same when the puzzle is sized and when it is drawn.
+ */
+static int layout_of(const game_ui *ui)
+{
+	int p = ui ? ui->panel : PANEL_AUTO;
+
+	if(p == PANEL_BESIDE) return LAYOUT_BESIDE;
+	if(p == PANEL_BELOW) return LAYOUT_BELOW;
+	if(android_room_w > 0 && android_room_h > 0)
+	{
+		/* the side of the picture that each of the layouts gives in that room */
+		double w = android_room_w, h = android_room_h;
+		double beside = fmin(w * 450.0 / 600.0, h);
+		double below = fmin(w, h * 450.0 / (450 + BELOW_H));
+
+		if(below > beside * 1.1) return LAYOUT_BELOW;	/* (in a square room the panel stays beside) */
+	}
+	return LAYOUT_BESIDE;
+}
+
+/* the size of the whole drawing in the units of the picture (450 x 450) */
+static void layout_units(int layout, int *w, int *h)
+{
+	*w = layout == LAYOUT_BELOW ? 450 : 600;
+	*h = layout == LAYOUT_BELOW ? 450 + BELOW_H : 450;
+}
+
 static void game_compute_size(const game_params *params, int tilesize,
 			      const game_ui *ui, int *x, int *y)
 {
-
-    *x = tilesize + (tilesize/3);
-    *y = tilesize;
+    if(layout_of(ui) == LAYOUT_BELOW)
+    {
+	*x = tilesize;
+	*y = (int)((long)tilesize * (450 + BELOW_H) / 450);
+    }
+    else
+    {
+	*x = tilesize + (tilesize/3);
+	*y = tilesize;
+    }
 }
 
 static void game_set_size(drawing *dr, game_drawstate *ds,
@@ -1160,6 +1232,156 @@ static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state
 	}
 }
 
+/*
+ * The compass: the six sides of the picture, each with the letter of its direction (N S W E U D); the side that the
+ * thread of Solve goes to is yellow.  (cx, cy) is the middle of it, it is 100 x 100 units.
+ */
+static void draw_compass(drawing *dr, double sz, int cx, int cy, const MAZEVIEW *view, int thread)
+{
+    draw_line(dr, scale(cx), scale(cy - 30), scale(cx), scale(cy + 30), COL_LINE);
+    draw_line(dr, scale(cx - 30), scale(cy), scale(cx + 30), scale(cy), COL_LINE);
+    draw_line(dr, scale(cx - 21), scale(cy - 21), scale(cx + 21), scale(cy + 21), COL_LINE);
+
+    word_rect(dr, sz, cx - 10, cy - 50, 20, 20, thread == MAZE_D_U ? COL_THREAD : COL_WHITE, letter_compass(view->compass[MAZE_D_U]));
+    word_rect(dr, sz, cx - 10, cy + 30, 20, 20, thread == MAZE_D_D ? COL_THREAD : COL_WHITE, letter_compass(view->compass[MAZE_D_D]));
+    word_rect(dr, sz, cx - 50, cy - 10, 20, 20, thread == MAZE_D_L ? COL_THREAD : COL_WHITE, letter_compass(view->compass[MAZE_D_L]));
+    word_rect(dr, sz, cx + 30, cy - 10, 20, 20, thread == MAZE_D_R ? COL_THREAD : COL_WHITE, letter_compass(view->compass[MAZE_D_R]));
+    word_rect(dr, sz, cx - 41, cy - 41, 20, 20, thread == MAZE_D_F ? COL_THREAD : COL_WHITE, letter_compass(view->compass[MAZE_D_F]));
+    word_rect(dr, sz, cx + 21, cy + 21, 20, 20, thread == MAZE_D_B ? COL_THREAD : COL_WHITE, letter_compass(view->compass[MAZE_D_B]));
+}
+
+/*
+ * The information beside the picture (LAYOUT_BESIDE): the panel that the game always had, 150 wide (the picture is
+ * in the 450 on the left of it).
+ */
+static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int thread, char *buf, size_t buflen)
+{
+   /*
+    * Instructions - maybe remove at some point
+    */
+   const char *inst[] = {
+	"Click on centre to",
+	"move forward.",
+	"Edges to rotate",
+	"(pitch, yaw).",
+	"Corners to spin",
+	"(roll).",
+	"Right click to mark."};
+
+    draw_rect(dr, 0, 0, scale(600), scale(450),  COL_BACKGROUND);
+    draw_rect(dr, 0, 0, scale(450), scale(450),  COL_WHITE);
+
+    draw_text(dr, scale(525), scale(20), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[0]);
+    draw_text(dr, scale(525), scale(36), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[1]);
+    draw_text(dr, scale(525), scale(56), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[2]);
+    draw_text(dr, scale(525), scale(72), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[3]);
+    draw_text(dr, scale(525), scale(92), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[4]);
+    draw_text(dr, scale(525), scale(108), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[5]);
+    draw_text(dr, scale(525), scale(128), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[6]);
+
+/*
+ * Some totals
+ */
+
+    draw_line(dr, scale(450), scale(135), scale(600), scale(135), COL_LINE);
+
+    snprintf(buf, buflen, "%d", (int)view->moves);
+    draw_text(dr, scale(460), scale(165), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Moves:");
+    word_rect(dr, sz, 515, 145, 75, 20, COL_WHITE, buf);
+
+    snprintf(buf, buflen, "%d", (int)view->rotations);
+    draw_text(dr, scale(460), scale(195), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Turns:");
+    word_rect(dr, sz, 515, 175, 75, 20, COL_WHITE, buf);
+
+    snprintf(buf, buflen, "%d", (int)view->marks);
+    draw_text(dr, scale(460), scale(225), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Marks:");
+    word_rect(dr, sz, 515, 205, 75, 20, COL_WHITE, buf);
+
+    draw_line(dr, scale(450), scale(235), scale(600), scale(235), COL_LINE);
+
+    snprintf(buf, buflen, "Size - %d x %d x %d", view->size_x, view->size_y, view->size_z);
+    /* (the panel is 150 wide: a size of many digits gets smaller letters) */
+    draw_text(dr, scale(525), scale(260), FONT_VARIABLE, fit_size(sz, (int)strlen(buf), 15, 146), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, buf);
+/*
+ * A direction pointer or coordinates
+ */
+
+    switch(view->mode & 3) {
+    case DISPLAY_DIRDIST:
+
+    	snprintf(buf, buflen, "%d", (int)view->howfar);
+    	draw_text(dr, scale(460), scale(290), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Distance:");
+    	word_rect(dr, sz, 535, 270, 55, 20, COL_WHITE, buf);
+
+    	draw_text(dr, scale(460), scale(320), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Direction:");
+    	word_rect(dr, sz, 535, 300, 55, 20, COL_WHITE, view->direction);
+
+	break;
+    case DISPLAY_COORD:
+    	snprintf(buf, buflen, "%d-%d-%d", view->x, view->y, view->z);
+    	draw_text(dr, scale(525), scale(290), FONT_VARIABLE, scale(15), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Current location");
+    	word_rect(dr, sz, 460, 295, 130, 20, COL_WHITE, buf);
+	break;
+    }
+
+    draw_line(dr, scale(450), scale(330), scale(600), scale(330), COL_LINE);
+
+    draw_compass(dr, sz, 525, 390, view, thread);
+}
+
+/* a label and the box with its value, the top left corner of the label at (x, y) */
+static void info_cell(drawing *dr, double sz, int x, int y, const char *label, int labelw, int boxw, const char *value)
+{
+    draw_text(dr, scale(x), scale(y + 20), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, label);
+    word_rect(dr, sz, x + labelw, y, boxw, 20, COL_WHITE, value);
+}
+
+/*
+ * The information below the picture (LAYOUT_BELOW): 450 wide and BELOW_H high, from y = 450.  On the left the counts,
+ * the target (or the place) and the size, and a line of what to touch; on the right the compass.
+ */
+static void draw_info_below(drawing *dr, double sz, const MAZEVIEW *view, int thread, char *buf, size_t buflen)
+{
+    draw_rect(dr, 0, 0, scale(450), scale(450 + BELOW_H), COL_BACKGROUND);
+    draw_rect(dr, 0, 0, scale(450), scale(450),  COL_WHITE);
+
+    snprintf(buf, buflen, "%d", (int)view->moves);
+    info_cell(dr, sz, 6, 458, "Moves:", 50, 54, buf);
+    snprintf(buf, buflen, "%d", (int)view->rotations);
+    info_cell(dr, sz, 118, 458, "Turns:", 50, 54, buf);
+    snprintf(buf, buflen, "%d", (int)view->marks);
+    info_cell(dr, sz, 230, 458, "Marks:", 50, 54, buf);
+
+    switch(view->mode & 3) {
+    case DISPLAY_DIRDIST:
+    	snprintf(buf, buflen, "%d", (int)view->howfar);
+    	info_cell(dr, sz, 6, 486, "Distance:", 68, 36, buf);
+    	info_cell(dr, sz, 118, 486, "Direction:", 74, 34, view->direction);
+	break;
+    case DISPLAY_COORD:
+    	snprintf(buf, buflen, "%d-%d-%d", view->x, view->y, view->z);
+    	info_cell(dr, sz, 6, 486, "Location:", 66, 102, buf);
+	break;
+    }
+
+    snprintf(buf, buflen, "%d x %d x %d", view->size_x, view->size_y, view->size_z);
+    info_cell(dr, sz, 230, 486, "Size:", 36, 68, buf);
+
+    draw_text(dr, scale(171), scale(526), FONT_VARIABLE, scale(11), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Middle: forward. Edges: turn. Corners: roll.");
+    draw_text(dr, scale(171), scale(542), FONT_VARIABLE, scale(11), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Long press: mark.");
+
+    draw_compass(dr, sz, 392, 506, view, thread);
+}
+
+/* the line between the picture and the information */
+static void draw_separator(drawing *dr, double sz, int layout)
+{
+    if(layout == LAYOUT_BELOW)
+	draw_line(dr, 0, scale(450), scale(450), scale(450), COL_LINE);
+    else
+	draw_line(dr, scale(450), 0, scale(450), scale(450), COL_LINE);
+}
+
 static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldstate,
 			const game_state *state, int dir, const game_ui *ui,
 			float animtime, float flashtime)
@@ -1188,18 +1410,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 
 
 
-/*
- * Instructions - maybe remove at some point
- */
-
-   const char *inst[] = {
-	"Click on centre to",
-	"move forward.",
-	"Edges to rotate",
-	"(pitch, yaw).",
-	"Corners to spin",
-	"(roll).",
-	"Right click to mark."};
+    int layout, lw, lh;		/* where the information is, and the size of the whole drawing */
 
     sync_maze(state);		/* FIX: see sync_maze() */
     m3d_view(state->maze, &view);
@@ -1225,100 +1436,18 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 
     
 
-    draw_rect(dr, 0, 0, scale(600), scale(450),  COL_BACKGROUND);
-    draw_rect(dr, 0, 0, scale(450), scale(450),  COL_WHITE);
-
-    draw_text(dr, scale(525), scale(20), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[0]);
-    draw_text(dr, scale(525), scale(36), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[1]);
-    draw_text(dr, scale(525), scale(56), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[2]);
-    draw_text(dr, scale(525), scale(72), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[3]);
-    draw_text(dr, scale(525), scale(92), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[4]);
-    draw_text(dr, scale(525), scale(108), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[5]);
-    draw_text(dr, scale(525), scale(128), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[6]);
-/*
-    draw_text(dr, scale(525), scale(144), FONT_VARIABLE, scale(INSTRUCTION_TEXT_SIZE), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, inst[7]);
- */
-
-/*
- * Drawing colours - I will give it a go
- *
- * Start from the back and go in....
- */
-
-
-/*
- * Some totals
- */
-
-    draw_line(dr, scale(450), scale(135), scale(600), scale(135), COL_LINE);
-
-    sprintf(buf, "%d", (int)view.moves);
-    draw_text(dr, scale(460), scale(165), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Moves:");
-    word_rect(dr, sz, 515, 145, 75, 20, COL_WHITE, buf);
-
-    sprintf(buf, "%d", (int)view.rotations);
-    draw_text(dr, scale(460), scale(195), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Turns:");
-    word_rect(dr, sz, 515, 175, 75, 20, COL_WHITE, buf);
-
-    sprintf(buf, "%d", (int)view.marks);
-    draw_text(dr, scale(460), scale(225), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Marks:");
-    word_rect(dr, sz, 515, 205, 75, 20, COL_WHITE, buf);
-
-    draw_line(dr, scale(450), scale(235), scale(600), scale(235), COL_LINE);
-
-    snprintf(buf, sizeof buf, "Size - %d x %d x %d", view.size_x, view.size_y, view.size_z);
-    /* (the panel is 150 wide: a size of many digits gets smaller letters) */
-    draw_text(dr, scale(525), scale(260), FONT_VARIABLE, fit_size(sz, (int)strlen(buf), 15, 146), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, buf);
-/*
- * A direction pointer or coordinates
- */
-
-
-    switch(view.mode & 3) {
-    case DISPLAY_DIRDIST:
-   
-    	sprintf(buf, "%d", (int)view.howfar);
-    	draw_text(dr, scale(460), scale(290), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Distance:");
-    	word_rect(dr, sz, 535, 270, 55, 20, COL_WHITE, buf);
-	
-
-    	draw_text(dr, scale(460), scale(320), FONT_VARIABLE, scale(15), ALIGN_HLEFT | ALIGN_VNORMAL, COL_LINE, "Direction:");
-    	word_rect(dr, sz, 535, 300, 55, 20, COL_WHITE, view.direction);
-
-	break;
-    case DISPLAY_COORD:
-    	sprintf(buf, "%d-%d-%d", view.x, view.y, view.z);
-    	draw_text(dr, scale(525), scale(290), FONT_VARIABLE, scale(15), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Current location");
-    	word_rect(dr, sz, 460, 295, 130, 20, COL_WHITE, buf);
-	break;
-    }
-	
-
-
-    draw_line(dr, scale(450), scale(330), scale(600), scale(330), COL_LINE);
-
-   /*
-    * A compass
-    */
+    layout = layout_of(ui);
+    layout_units(layout, &lw, &lh);
 
     if((view.mode & 4) && (!view.cell[0].target))
     {
     	thread = view.cell[0].d_thread;
     }
 
-    draw_line(dr, scale(525), scale(360), scale(525), scale(420), COL_LINE);
-    draw_line(dr, scale(495), scale(390), scale(555), scale(390), COL_LINE);
-    draw_line(dr, scale(504), scale(369), scale(546), scale(411), COL_LINE);
-
-    word_rect(dr, sz, (515), (340), (20), (20), thread == MAZE_D_U ? COL_THREAD : COL_WHITE, letter_compass(view.compass[MAZE_D_U]));
-    word_rect(dr, sz, (515), (420), (20), (20), thread == MAZE_D_D ? COL_THREAD : COL_WHITE, letter_compass(view.compass[MAZE_D_D]));
-    word_rect(dr, sz, (475), (380), (20), (20), thread == MAZE_D_L ? COL_THREAD : COL_WHITE, letter_compass(view.compass[MAZE_D_L]));
-    word_rect(dr, sz, (555), (380), (20), (20), thread == MAZE_D_R ? COL_THREAD : COL_WHITE, letter_compass(view.compass[MAZE_D_R]));
-    word_rect(dr, sz, (484), (349), (20), (20), thread == MAZE_D_F ? COL_THREAD : COL_WHITE, letter_compass(view.compass[MAZE_D_F]));
-    word_rect(dr, sz, (546), (411), (20), (20), thread == MAZE_D_B ? COL_THREAD : COL_WHITE, letter_compass(view.compass[MAZE_D_B]));
-
-
-   
+    if(layout == LAYOUT_BELOW)
+	draw_info_below(dr, sz, &view, thread, buf, sizeof buf);
+    else
+	draw_info_beside(dr, sz, &view, thread, buf, sizeof buf);
 
     /*
      * The picture is made as the View preference says: here what you would see
@@ -1327,8 +1456,8 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
     if(ui && ui->view3d)
     {
 	draw_view3d(dr, ds, state, &view, sz, thread > -1);
-	draw_line(dr, scale(450), 0, scale(450), scale(450), COL_LINE);
-	draw_update(dr, 0, 0, scale(600), scale(450));
+	draw_separator(dr, sz, layout);
+	draw_update(dr, 0, 0, scale(lw), scale(lh));
 	return;
     }
 
@@ -1512,8 +1641,8 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
     if(thread > -1)
 	mazedraw_thread(dr, sz, &view, targ, d_l, thread);
 		
-    draw_line(dr, scale(450), 0, scale(450), scale(450), COL_LINE);
-    draw_update(dr, 0, 0, scale(600), scale(450));
+    draw_separator(dr, sz, layout);
+    draw_update(dr, 0, 0, scale(lw), scale(lh));
 
 }
 

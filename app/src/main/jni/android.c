@@ -346,10 +346,20 @@ JNIEXPORT void JNICALL Java_name_boyle_chris_sgtpuzzles_backend_GameEngineImpl_k
 	midend_process_key(fe->me, x - fe->ox, y - fe->oy, keyVal);
 }
 
+/*
+ * How much room the view gives the puzzle, said before the puzzle is sized: a puzzle that has a layout for a tall
+ * room and another for a wide one (Maze 3D: the information below the picture or beside it) chooses by it.  Only the
+ * proportions matter (it is in pixels at one place and in dp at the other).  The puzzle has weak definitions of its
+ * own, so a puzzle that doesn't look at these costs nothing.
+ */
+int android_room_w = 0, android_room_h = 0;
+
 JNIEXPORT jfloat JNICALL Java_name_boyle_chris_sgtpuzzles_backend_GameEngineImpl_suggestDensity(JNIEnv *env, jobject gameEngine, jint viewWidth, jint viewHeight)
 {
 	ENV_TO_FE_OR_RETURN(1.f)
 	int defaultW = INT_MAX, defaultH = INT_MAX;
+	android_room_w = viewWidth;
+	android_room_h = viewHeight;
 	midend_reset_tilesize(fe->me);
 	midend_size(fe->me, &defaultW, &defaultH, false, 1.0);
 	return max(1.f, min(floor(((double)viewWidth) / defaultW), floor(((double)viewHeight) / defaultH)));
@@ -359,6 +369,8 @@ JNIEXPORT void JNICALL Java_name_boyle_chris_sgtpuzzles_backend_GameEngineImpl_r
 {
 	ENV_TO_FE_OR_RETURN()
 	int w = viewWidth, h = viewHeight - bottomInset;
+	android_room_w = w;
+	android_room_h = h;
 	midend_size(fe->me, &w, &h, true, 1.0);
 	fe->winwidth = w;
 	fe->winheight = h;
