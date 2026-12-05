@@ -66,6 +66,15 @@ with Pillow for the icons).
     (a space is the key that marks in this game, `5` walks forward; `pref:<keyword>:<number>` is an event of icontool).
     To see that the classic view draws what it drew, build `icontool` from the game as it was (`git show <commit>:<path>`
     into a directory, `XSRC=<that>/maze3dc.c`) and compare the recorded files without the `PALETTE` line.
+  - `tests/m3ddrag.c` (game file `tests/m3dwb_game.c`, which includes `maze3d.c`; `-I<jni>/extras-stppc2x`, `JNI`, `XSRC` as for
+    `m3drules`): the finger on the picture of the Real 3D view, sent to `interpret_move` the way the Android front end and the
+    midend send it (press where the finger came down, a drag for every place, a release; a tap is a press and a release).
+    Taps at every point of a grid with jitter and at four sizes of the picture (Classic, Drag off and Drag on all make the move
+    of the zone), a finger that comes down off the picture, straight drags in every direction and zone with the events 1 to 36
+    units apart and up to 900 units long (the number of steps is checked against what the spacing gives), the zone of every
+    row of the picture, the diagonals, and `b/m3ddrag [n]` random touches with random preferences whose moves are made
+    (1.2 million checks; `ASAN=1` for the sanitizers).  `evfuzz` with `EVPREFS="view:1,drag:2"` (or `drag:1`, `dragdir:1`,
+    `random`) plays the settings through the midend.
 * `icons/icontool.c` + `icons/render.py` - records what a game draws and renders the day and night icons;
   `icons/frame.py` renders the whole last frame (any shape, clips honoured, `--strip` puts several side by side,
   `--night --keep <colour indices>`), to look at a game at a point of an animation (`... key:523 timer:0.1`).
