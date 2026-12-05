@@ -48,6 +48,20 @@ enum { LAYOUT_BESIDE, LAYOUT_BELOW };
 enum { PANEL_AUTO, PANEL_BESIDE, PANEL_BELOW };
 
 /*
+ * Dragging a finger over the picture (the preferences Drag and Drag direction, for the Real 3D view): sideways
+ * turns the view left or right; up and down walks forward and back - or, if the drag came down at the top or the
+ * bottom of the picture (or Drag is Look), turns the view up or down.  A step is made for every so many units (of
+ * the 450 x 450 of the picture) that the finger goes, so a long drag is several steps; a touch that goes less than
+ * DRAG_TAP_SLOP is a tap and does what a tap does in the Classic view.
+ */
+enum { DRAG_OFF, DRAG_LOOK, DRAG_WALK };
+enum { DRAGDIR_FINGER, DRAGDIR_PICTURE };
+#define DRAG_TURN_STEP 64	/* the way that the finger goes for a turn (left, right, up, down) */
+#define DRAG_WALK_STEP 72	/* ... for a step forward or back */
+#define DRAG_TAP_SLOP 24	/* ... that a tap can still be */
+#define DRAG_EDGE 80		/* the top and bottom of the picture, where an up and down drag looks up and down */
+
+/*
  * The Android front end tells how much room the puzzle has (the size of the
  * view, in any one unit) before it sizes the puzzle (android.c).  These are
  * weak so that any other front end - the tests - needn't have them: 0 is "not
@@ -122,6 +136,16 @@ enum {
 struct game_ui {
 	int view3d;	/* View: 0 the classic drawing, 1 the perspective ("Real 3D") picture */
 	int panel;	/* Information: PANEL_AUTO, PANEL_BESIDE or PANEL_BELOW */
+	int drag;	/* Drag: DRAG_OFF, DRAG_LOOK or DRAG_WALK (Real 3D only) */
+	int dragdir;	/* Drag direction: DRAGDIR_FINGER or DRAGDIR_PICTURE */
+
+	/* the finger that is on the picture (not kept anywhere: a drag is over with the touch) */
+	int down;		/* there is one */
+	int sx, sy;		/* where it came down (in the units of the 450 x 450 picture) */
+	int ax, ay;		/* the point that the next step is measured from */
+	int pitchzone;		/* it came down at the top or the bottom of the picture: up and down look, they don't walk */
+	int moved;		/* it has gone further than a tap */
+	int steps;		/* the steps that this drag has made */
 };
 
 struct game_params {
@@ -647,6 +671,9 @@ static game_ui *new_ui(const game_state *state)
    game_ui *ui = snew(game_ui);
    ui->view3d = 0;		/* the classic drawing is what the game always had */
    ui->panel = PANEL_AUTO;
+   ui->drag = DRAG_WALK;
+   ui->dragdir = DRAGDIR_FINGER;
+   ui->down = 0;
    return ui;
 }
 
@@ -660,7 +687,7 @@ static void free_ui(game_ui *ui)
  * would see - the same maze, the same moves, the same state, only the picture
  * is made in a different way (maze3dr.c).
  */
-enum { PREF_VIEW, PREF_PANEL, N_PREF_ITEMS };
+enum { PREF_VIEW, PREF_PANEL, PREF_DRAG, PREF_DRAGDIR, N_PREF_ITEMS };
 
 static config_item *get_prefs(game_ui *ui)
 {
@@ -680,6 +707,20 @@ static config_item *get_prefs(game_ui *ui)
 	ret[PREF_PANEL].u.choices.choicekws = ":auto:beside:below";
 	ret[PREF_PANEL].u.choices.selected = ui->panel;
 
+	ret[PREF_DRAG].name = "Drag (Real 3D)";
+	ret[PREF_DRAG].kw = "drag";
+	ret[PREF_DRAG].type = C_CHOICES;
+	ret[PREF_DRAG].u.choices.choicenames = ":Off:Look:Look and walk";
+	ret[PREF_DRAG].u.choices.choicekws = ":off:look:walk";
+	ret[PREF_DRAG].u.choices.selected = ui->drag;
+
+	ret[PREF_DRAGDIR].name = "Drag direction";
+	ret[PREF_DRAGDIR].kw = "dragdir";
+	ret[PREF_DRAGDIR].type = C_CHOICES;
+	ret[PREF_DRAGDIR].u.choices.choicenames = ":The view goes where the finger goes:The picture follows the finger";
+	ret[PREF_DRAGDIR].u.choices.choicekws = ":finger:picture";
+	ret[PREF_DRAGDIR].u.choices.selected = ui->dragdir;
+
 	ret[N_PREF_ITEMS].name = NULL;
 	ret[N_PREF_ITEMS].type = C_END;
 
@@ -691,6 +732,10 @@ static void set_prefs(game_ui *ui, const config_item *cfg)
 	ui->view3d = (cfg[PREF_VIEW].u.choices.selected == 1);
 	ui->panel = cfg[PREF_PANEL].u.choices.selected;
 	if(ui->panel < PANEL_AUTO || ui->panel > PANEL_BELOW) ui->panel = PANEL_AUTO;
+	ui->drag = cfg[PREF_DRAG].u.choices.selected;
+	if(ui->drag < DRAG_OFF || ui->drag > DRAG_WALK) ui->drag = DRAG_WALK;
+	ui->dragdir = cfg[PREF_DRAGDIR].u.choices.selected == 1 ? DRAGDIR_PICTURE : DRAGDIR_FINGER;
+	ui->down = 0;
 }
 
 static char *encode_ui(const game_ui *ui)
@@ -767,6 +812,65 @@ struct game_drawstate {
     M3DR *r3d;		/* what the perspective view keeps between the pictures */
 };
 
+/* what a tap at (x, y) of the 450 x 450 picture does (-1: nothing) */
+static int zone_move(int x, int y)
+{
+	if     (  0 <= x && x < 100 &&   0 <= y && y < 100) return MAZE_ANTICLOCK;
+	else if(350 <= x && x < 450 && 350 <= y && y < 450) return MAZE_ANTICLOCK;
+	else if(  0 <= x && x < 100 && 350 <= y && y < 450) return MAZE_CLOCK;
+	else if(350 <= x && x < 450 &&   0 <= y && y < 100) return MAZE_CLOCK;
+	else if(100 <= x && x < 350 &&   0 <= y && y < 100) return MAZE_UP;
+	else if(350 <= x && x < 450 && 100 <= y && y < 350) return MAZE_RIGHT;
+	else if(100 <= x && x < 350 && 350 <= y && y < 450) return MAZE_DOWN;
+	else if(  0 <= x && x < 100 && 100 <= y && y < 350) return MAZE_LEFT;
+	else if(100 <= x && x < 350 && 100 <= y && y < 350) return MAZE_FORWARD;
+	return -1;
+}
+
+/* dragging is for the Real 3D view (the Classic view acts on the touch itself) */
+static int drag_on(const game_ui *ui)
+{
+	return ui && ui->view3d && ui->drag != DRAG_OFF;
+}
+
+/*
+ * The move that the finger at (x, y) makes of the drag that is going on (-1: none yet).  Sideways it turns left or
+ * right; up and down it walks forward or back, or - if the drag came down at the top or the bottom of the picture,
+ * or Drag is Look - turns up or down.  What is neither clearly sideways nor clearly up or down (the diagonals) waits
+ * for the finger to go on.  A step is made when the finger has gone far enough from where the last step was made (or
+ * the drag began), and the next one is measured from where the finger is then: a fast drag does not make steps for
+ * the way that it has gone further than one, and a finger that stops makes no more.
+ */
+static int drag_move(game_ui *ui, int x, int y)
+{
+	int dx = x - ui->ax, dy = y - ui->ay, adx = abs(dx), ady = abs(dy);
+	bool finger = (ui->dragdir == DRAGDIR_FINGER);
+	int walk, mv;
+
+	if(adx > 0 && adx * 10 >= ady * 13)
+	{
+		/* sideways: left and right */
+		if(adx < DRAG_TURN_STEP) return -1;
+		mv = ((dx > 0) == finger) ? MAZE_RIGHT : MAZE_LEFT;
+	}
+	else if(ady > 0 && ady * 10 >= adx * 13)
+	{
+		/* up and down */
+		walk = (ui->drag == DRAG_WALK && !ui->pitchzone);
+		if(ady < (walk ? DRAG_WALK_STEP : DRAG_TURN_STEP)) return -1;
+		if(walk)
+			mv = ((dy < 0) == finger) ? MAZE_FORWARD : MAZE_BACK;
+		else
+			mv = ((dy < 0) == finger) ? MAZE_UP : MAZE_DOWN;
+	}
+	else
+		return -1;
+	ui->ax = x;
+	ui->ay = y;
+	ui->steps++;
+	return mv;
+}
+
 static char *interpret_move(const game_state *state, game_ui *ui, const game_drawstate *ds,
 			    int x, int y, int button)
 {
@@ -791,15 +895,35 @@ static char *interpret_move(const game_state *state, game_ui *ui, const game_dra
 
 	switch(button & ~MOD_MASK) {
 	case LEFT_BUTTON:	/* Left button - but WHERE */
-		if     (  0 <= x && x < 100 &&   0 <= y && y < 100) mv = MAZE_ANTICLOCK;
-		else if(350 <= x && x < 450 && 350 <= y && y < 450) mv = MAZE_ANTICLOCK;
-		else if(  0 <= x && x < 100 && 350 <= y && y < 450) mv = MAZE_CLOCK;
-		else if(350 <= x && x < 450 &&   0 <= y && y < 100) mv = MAZE_CLOCK;
-		else if(100 <= x && x < 350 &&   0 <= y && y < 100) mv = MAZE_UP;
-		else if(350 <= x && x < 450 && 100 <= y && y < 350) mv = MAZE_RIGHT;
-		else if(100 <= x && x < 350 && 350 <= y && y < 450) mv = MAZE_DOWN;
-		else if(  0 <= x && x < 100 && 100 <= y && y < 350) mv = MAZE_LEFT;
-		else if(100 <= x && x < 350 && 100 <= y && y < 350) mv = MAZE_FORWARD;
+		if(ui) ui->down = 0;
+		if(drag_on(ui) && 0 <= x && x < 450 && 0 <= y && y < 450)
+		{
+			/* a finger is down on the picture: what it does is known when it is up (a tap) or has gone far enough */
+			ui->down = 1;
+			ui->sx = ui->ax = x;
+			ui->sy = ui->ay = y;
+			ui->pitchzone = (y < DRAG_EDGE || y >= 450 - DRAG_EDGE);
+			ui->moved = 0;
+			ui->steps = 0;
+			return MOVE_NO_EFFECT;
+		}
+		mv = zone_move(x, y);
+		break;
+	case LEFT_DRAG:
+		if(!ui || !ui->down) return MOVE_UNUSED;
+		if(abs(x - ui->sx) >= DRAG_TAP_SLOP || abs(y - ui->sy) >= DRAG_TAP_SLOP) ui->moved = 1;
+		mv = drag_move(ui, x, y);
+		if(mv < 0) return MOVE_NO_EFFECT;
+		break;
+	case LEFT_RELEASE:
+		if(!ui || !ui->down) return MOVE_UNUSED;
+		ui->down = 0;
+		if(abs(x - ui->sx) >= DRAG_TAP_SLOP || abs(y - ui->sy) >= DRAG_TAP_SLOP) ui->moved = 1;
+		if(!ui->moved && ui->steps == 0)
+			mv = zone_move(ui->sx, ui->sy);		/* a tap */
+		else
+			mv = drag_move(ui, x, y);		/* (the last step, if the finger went on) */
+		if(mv < 0) return MOVE_NO_EFFECT;
 		break;
 	case RIGHT_BUTTON:
 	case 'M':
@@ -1254,7 +1378,7 @@ static void draw_compass(drawing *dr, double sz, int cx, int cy, const MAZEVIEW 
  * The information beside the picture (LAYOUT_BESIDE): the panel that the game always had, 150 wide (the picture is
  * in the 450 on the left of it).
  */
-static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int thread, char *buf, size_t buflen)
+static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int thread, char *buf, size_t buflen, int dragging)
 {
    /*
     * Instructions - maybe remove at some point
@@ -1267,6 +1391,26 @@ static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int t
 	"Corners to spin",
 	"(roll).",
 	"Right click to mark."};
+   /* (with dragging in the Real 3D view) */
+   static const char *const inst_look[] = {
+	"Drag to turn and",
+	"look around.",
+	"Click on centre to",
+	"move forward.",
+	"Corners to spin",
+	"(roll).",
+	"Long press to mark."};
+   static const char *const inst_walk[] = {
+	"Drag sideways to",
+	"turn the view.",
+	"Drag up/down: walk;",
+	"at top/bottom: look.",
+	"Corners to spin",
+	"(roll).",
+	"Long press to mark."};
+   int t;
+   if(dragging == DRAG_LOOK) for(t = 0; t < 7; t++) inst[t] = inst_look[t];
+   if(dragging == DRAG_WALK) for(t = 0; t < 7; t++) inst[t] = inst_walk[t];
 
     draw_rect(dr, 0, 0, scale(600), scale(450),  COL_BACKGROUND);
     draw_rect(dr, 0, 0, scale(450), scale(450),  COL_WHITE);
@@ -1340,7 +1484,7 @@ static void info_cell(drawing *dr, double sz, int x, int y, const char *label, i
  * The information below the picture (LAYOUT_BELOW): 450 wide and BELOW_H high, from y = 450.  On the left the counts,
  * the target (or the place) and the size, and a line of what to touch; on the right the compass.
  */
-static void draw_info_below(drawing *dr, double sz, const MAZEVIEW *view, int thread, char *buf, size_t buflen)
+static void draw_info_below(drawing *dr, double sz, const MAZEVIEW *view, int thread, char *buf, size_t buflen, int dragging)
 {
     draw_rect(dr, 0, 0, scale(450), scale(450 + BELOW_H), COL_BACKGROUND);
     draw_rect(dr, 0, 0, scale(450), scale(450),  COL_WHITE);
@@ -1367,8 +1511,26 @@ static void draw_info_below(drawing *dr, double sz, const MAZEVIEW *view, int th
     snprintf(buf, buflen, "%d x %d x %d", view->size_x, view->size_y, view->size_z);
     info_cell(dr, sz, 230, 486, "Size:", 36, 68, buf);
 
-    draw_text(dr, scale(171), scale(526), FONT_VARIABLE, scale(11), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Middle: forward. Edges: turn. Corners: roll.");
-    draw_text(dr, scale(171), scale(542), FONT_VARIABLE, scale(11), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Long press: mark.");
+    if(dragging == DRAG_WALK)
+    {
+	/* what to do with a finger in the Real 3D view (in as many lines as the strip has room for) */
+	static const char *const l[] = { "Drag: sideways = turn, up/down = walk.", "Drag at the top or bottom edge = look up/down.", "Tap the corners: roll. Long press: mark." };
+	int t;
+	for(t = 0; t < 3; t++)
+	    draw_text(dr, scale(171), scale(524 + 14 * t), FONT_VARIABLE, fit_size(sz, (int)strlen(l[t]), 11, 326), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, l[t]);
+    }
+    else if(dragging == DRAG_LOOK)
+    {
+	static const char *const l[] = { "Drag: turn and look around.", "Tap the middle: forward. Corners: roll.", "Long press: mark." };
+	int t;
+	for(t = 0; t < 3; t++)
+	    draw_text(dr, scale(171), scale(524 + 14 * t), FONT_VARIABLE, fit_size(sz, (int)strlen(l[t]), 11, 326), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, l[t]);
+    }
+    else
+    {
+	draw_text(dr, scale(171), scale(526), FONT_VARIABLE, scale(11), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Middle: forward. Edges: turn. Corners: roll.");
+	draw_text(dr, scale(171), scale(542), FONT_VARIABLE, scale(11), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, "Long press: mark.");
+    }
 
     draw_compass(dr, sz, 392, 506, view, thread);
 }
@@ -1445,9 +1607,9 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
     }
 
     if(layout == LAYOUT_BELOW)
-	draw_info_below(dr, sz, &view, thread, buf, sizeof buf);
+	draw_info_below(dr, sz, &view, thread, buf, sizeof buf, drag_on(ui) ? ui->drag : DRAG_OFF);
     else
-	draw_info_beside(dr, sz, &view, thread, buf, sizeof buf);
+	draw_info_beside(dr, sz, &view, thread, buf, sizeof buf, drag_on(ui) ? ui->drag : DRAG_OFF);
 
     /*
      * The picture is made as the View preference says: here what you would see
