@@ -54,8 +54,8 @@ with Pillow for the icons).
   - `evfuzz` with `EVPARAMS="100x100x1,60x60x60,37x41x5cws"` plays big mazes through the midend under ASAN.
   - `tests/m3dview.c` (build it with `tests/empty.c` as the game file, it includes `maze3dc.c` and `maze3dr.c`): the
     perspective view of `maze3dr.c`, drawn into a recording sink and a small software rasteriser (900 x 900).
-    `m3dview ray [seeds]` is the proof: for every picture (9 sizes up to 200x200x4 with and without double routes,
-    6 places each, all 24 orientations) a ray is cast through a grid of points of the picture (with an offset, so that no
+    `m3dview ray [seeds]` is the proof: for every picture (9 sizes from 3x2x1 to 12x12x12, 25x25x3 and 2x2x40, 3 mazes of
+    each by default with other targets and with and without double routes, 6 places each, all 24 orientations) a ray is cast through a grid of points of the picture (with an offset, so that no
     point is exactly on the line between two windows) by a plain walk through the rooms that has nothing of the renderer,
     and the wall that it meets first - its room and its side - must be the one polygon that covers the point (and no
     point may be left to the fog); `m3dview frames` checks the table of the 24 orientations of the original against turns
@@ -75,6 +75,16 @@ with Pillow for the icons).
     row of the picture, the diagonals, and `b/m3ddrag [n]` random touches with random preferences whose moves are made
     (1.2 million checks; `ASAN=1` for the sanitizers).  `evfuzz` with `EVPREFS="view:1,drag:2"` (or `drag:1`, `dragdir:1`,
     `random`) plays the settings through the midend.
+  - `tests/m3dpath.c` (build it like `m3dview`): the keys that take one from the start of a game to a given room and way of
+    facing - for looking at a picture that somebody saw: `m3dpath x y z target double seed px py pz ori` prints the game ID
+    and `key:NN ...` for `icons/icontool` (a shortest way, by a breadth first search over rooms and orientations).
+  - `icons/cmp3d.py OLD_ICONTOOL NEW_ICONTOOL`: the drawing of Maze 3D before and after a change of the renderer. The two
+    `icontool`s are built from the game as it was (`git show <commit>:<path>` of `maze3d.c`, `maze3dc.c/.h`, `maze3dr.c/.h`
+    into a directory, `XSRC=<that>/maze3dc.c <that>/maze3dr.c`, `-I<that>`) and as it is; the same random walks, marks, Solve,
+    both views and the information beside the picture and below it are played into both (7 mazes up to 20x20x20, 168 runs
+    of each view by default, `--cases N`).  Classic has to be the same drawing call by call, Real 3D may differ in colours
+    (only to a darker shade of the same colour) and in lines (the lines of the old drawing must all be there in the same
+    order; the new ones are counted) - every polygon has to have the same shape in the same place of the order.
 * `icons/icontool.c` + `icons/render.py` - records what a game draws and renders the day and night icons;
   `icons/frame.py` renders the whole last frame (any shape, clips honoured, `--strip` puts several side by side,
   `--night --keep <colour indices>`), to look at a game at a point of an animation (`... key:523 timer:0.1`).
