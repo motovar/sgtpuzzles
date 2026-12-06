@@ -28,7 +28,7 @@
  * and gives the index of the first of them to m3dr_draw() as colbase.
  */
 #define M3DR_LEVELS 12
-#define M3DR_NCOLOURS (M3DR_LEVELS * 12 + M3DR_LEVELS + 8)
+#define M3DR_NCOLOURS (M3DR_LEVELS * 12 + M3DR_LEVELS + 8 + M3DR_LEVELS)
 void m3dr_palette(float *rgb);
 
 typedef struct M3DR M3DR;

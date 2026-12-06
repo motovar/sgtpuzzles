@@ -45,10 +45,27 @@
 #define TARGET_BIG 213.0		/* ... and in the room one is in it fills the picture, as in the original */
 
 /*
+ * An opening has to look like an opening, not like a window that is painted on
+ * a wall (the rooms behind it have the same colours as the walls of the room one
+ * is in, and from the side a corridor is easily taken for a wall).  So the edge
+ * of every opening is drawn as a light line (RIM_W of a room wide where it is
+ * near, between RIM_MIN and RIM_MAX units of the picture) on a dark one that is
+ * RIM_HALO wider - the light one stands out of a light wall and the dark one of a
+ * dark wall - and what is seen through an opening is up to BEHIND_DARK shades
+ * darker than a wall that is as far away in the room one is in (see level_of).
+ */
+#define RIM_W 0.03
+#define RIM_MIN 1.0
+#define RIM_MAX 2.0
+#define RIM_HALO 1.5
+#define BEHIND_DARK 3.0
+
+/*
  * The colours: M3DR_LEVELS shades of 3 hues (green for north-south walls, red
  * for west-east and blue for up-down, as in the original) in 4 roles (a wall in
  * front, a wall at the side, the ceiling, the floor) - from near to far they
- * fade into the fog - and then the lines, the fog and the other things.
+ * fade into the fog - and then the lines, the fog and the other things, and
+ * last the light edges of the openings (M3DR_LEVELS shades as well).
  */
 #define PAL_EDGES (M3DR_LEVELS * 12)
 #define PAL_FOG (PAL_EDGES + M3DR_LEVELS)
@@ -58,6 +75,7 @@
 #define PAL_TARGET (PAL_FOG + 4)
 #define PAL_TARGET_HI (PAL_FOG + 5)
 #define PAL_TARGET_EDGE (PAL_FOG + 6)
+#define PAL_RIM (PAL_FOG + 8)
 
 static double fogmix(int level)
 {
@@ -74,6 +92,7 @@ void m3dr_palette(float *rgb)
 	static const double role[4] = { 1.00, 0.80, 0.92, 0.66 };
 	static const double fog[3] = { 0.17, 0.18, 0.24 };
 	static const double line[3] = { 0.04, 0.04, 0.07 };
+	static const double rim[3] = { 0.86, 0.88, 0.96 };
 	int l, c, r, k;
 
 	for(l = 0; l < M3DR_LEVELS; l++)
@@ -84,7 +103,10 @@ void m3dr_palette(float *rgb)
 				for(k = 0; k < 3; k++)
 					rgb[(((l * 3 + c) * 4 + r) * 3) + k] = (float)(hue[c][k] * role[r] * (1 - m) + fog[k] * m);
 		for(k = 0; k < 3; k++)
+		{
 			rgb[(PAL_EDGES + l) * 3 + k] = (float)(line[k] * (1 - m) + fog[k] * m);
+			rgb[(PAL_RIM + l) * 3 + k] = (float)(rim[k] * (1 - m) + fog[k] * m);
+		}
 	}
 	for(k = 0; k < 3; k++)
 		rgb[PAL_FOG * 3 + k] = (float)fog[k];
@@ -104,11 +126,25 @@ void m3dr_palette(float *rgb)
 	}
 }
 
-/* How far from the back of the first room (in rooms) gives which shade */
-static int level_of(double a)
+/*
+ * How far from the back of the first room (in rooms) gives which shade.  What is
+ * seen through an opening (depth > 0) is darker than a wall that is as far away
+ * in the room one is in - by BEHIND_DARK shades through two openings, by half of
+ * that through one - but the less the nearer it is to the fog, so that how far
+ * one sees stays as it was.
+ */
+static int level_of(double a, int depth)
 {
 	double t = 1.0 - 1.0 / (1.0 + a / 5.0);
-	int l = (int)(t * (M3DR_LEVELS - 1) / 0.93 + 0.5);
+	double top = M3DR_LEVELS - 1, lv = t * top / 0.93;
+	int l;
+
+	if(depth > 0)
+	{
+		if(lv > top) lv = top;
+		lv += BEHIND_DARK * (depth > 1 ? 1.0 : 0.5) * (1.0 - lv / top);
+	}
+	l = (int)(lv + 0.5);
 	return l < 0 ? 0 : l >= M3DR_LEVELS ? M3DR_LEVELS - 1 : l;
 }
 
@@ -543,9 +579,11 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 	/*
 	 * The sides: the polygons of all of them first, then the lines (a polygon
 	 * of a drawing that has an outline, as the one of the app, would take half
-	 * of the line of the side that was drawn before it).
+	 * of the line of the side that was drawn before it), and last the light
+	 * edges of the openings (pass 2) on the dark ones (pass 1), so that none of
+	 * the edges of an opening is covered by another one.
 	 */
-	for(side_pass = 0; side_pass < 2; side_pass++)
+	for(side_pass = 0; side_pass < 3; side_pass++)
 	for(f = v.f0; f < v.f0 + v.nf; f++)
 	{
 		const struct face *fc = &r->f[f];
@@ -555,7 +593,7 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 		rd = fc->rd;
 		c = view->compass[rd];
 		a = (rd == MAZE_D_F) ? v.k + 1 : v.k + 0.5;
-		level = level_of(a);
+		level = level_of(a, v.depth);
 
 		if(side_pass == 0)
 		{
@@ -579,6 +617,7 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 		{
 			/* (thick near, and not thinner than 1.5 far away) */
 			double w = FOCAL * 0.035 / (CAM + a);
+			if(side_pass == 2) continue;
 			if(w < 1.5) w = 1.5;
 			if(w > 4.5) w = 4.5;
 			edges(s, quad, win, v.nw, w, colbase + PAL_MARK);
@@ -593,8 +632,29 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 					s->line(s->ctx, x1, y1, x2, y2, w, colbase + PAL_MARK);
 			}
 		}
-		else if(fc->kind == K_WALL && area >= 8)
-			edges(s, quad, win, v.nw, 1, colbase + PAL_EDGES + level);
+		else if(fc->kind == K_WALL)
+		{
+			if(side_pass == 1 && area >= 8)
+				edges(s, quad, win, v.nw, 1, colbase + PAL_EDGES + level);
+		}
+		else if(area >= 8)
+		{
+			/*
+			 * The edge of an opening: light on dark.  (An opening into a room that
+			 * is marked has the thick edge of the marks on its far side already.)
+			 */
+			int nr = m3d_room(maze, v.x + cdx[c], v.y + cdy[c], v.z + cdz[c]);
+			if(nr >= 0 && !(nr & MAZE_ROOM_MARK))
+			{
+				double w = FOCAL * RIM_W / (CAM + a);
+				if(w < RIM_MIN) w = RIM_MIN;
+				if(w > RIM_MAX) w = RIM_MAX;
+				if(side_pass == 1)
+					edges(s, quad, win, v.nw, w + RIM_HALO, colbase + PAL_EDGES + level);
+				else
+					edges(s, quad, win, v.nw, w, colbase + PAL_RIM + level);
+			}
+		}
 	}
 
 	/* the thread of Solve: it goes from the middle of a room to the middle of the next, a little below */
