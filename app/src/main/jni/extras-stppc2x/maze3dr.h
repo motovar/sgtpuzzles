@@ -28,7 +28,7 @@
  * and gives the index of the first of them to m3dr_draw() as colbase.
  */
 #define M3DR_LEVELS 12
-#define M3DR_NCOLOURS (M3DR_LEVELS * 12 + M3DR_LEVELS + 8 + M3DR_LEVELS)
+#define M3DR_NCOLOURS (M3DR_LEVELS * 12 + M3DR_LEVELS + 8 + M3DR_LEVELS + M3DR_LEVELS * 3 * 5)
 void m3dr_palette(float *rgb);
 
 typedef struct M3DR M3DR;
@@ -36,6 +36,34 @@ typedef struct M3DR M3DR;
 /* The renderer keeps its lists between pictures; it needs to be made once. */
 M3DR *m3dr_new(void);
 void m3dr_free(M3DR *r);
+
+/*
+ * The eye.  The picture is the room one is in seen from the standard eye (see
+ * maze3dr.c: a room and a half behind the room, so that the walls fill the
+ * picture), but the eye can be elsewhere on the way to the next picture, so that
+ * a turn or a step does not jump: it can go forward (m3dr_cam_walk: the room
+ * that is drawn first is then the one the eye is going to, see the callers), or
+ * look at the room from another side (m3dr_cam_look: it goes round the middle
+ * of the room, nearer where that is needed to see nothing but the room; with a
+ * quarter of a turn this is exactly the standard eye of the room after the turn).
+ * The numbers are in the space of the room (x right, y up, z forward, the standard
+ * eye at the origin); right, up and fwd are the axes of the eye.
+ */
+typedef struct m3dr_cam {
+	double eye[3];
+	double right[3], up[3], fwd[3];
+} m3dr_cam;
+
+void m3dr_cam_standard(m3dr_cam *cam);
+/* the eye is advance rooms forward of the standard one (0 up to 1: past that it is the standard eye of the next room) */
+void m3dr_cam_walk(m3dr_cam *cam, double advance);
+/*
+ * the eye looks at the room turned to the right by yaw, up by pitch and rolled
+ * (the head tilted to the right) by roll, all in radians; the turn is done first
+ * and the others about the axes it gives, as the turns of the game are.  A quarter
+ * of a turn (pi / 2) is the standard eye after Right, Up and Clockwise.
+ */
+void m3dr_cam_look(m3dr_cam *cam, double yaw, double pitch, double roll);
 
 /*
  * What is drawn goes through these.  "what" says what the polygon is: the
@@ -69,5 +97,13 @@ typedef struct m3dr_info {
  */
 void m3dr_draw(M3DR *r, MAZE *maze, const MAZEVIEW *view, int thread_on,
 	       int colbase, const m3dr_sink *sink, m3dr_info *info);
+
+/*
+ * The same seen from another eye (m3dr_draw is this with the standard eye).  The
+ * view is of the room that the picture is made from: the one the eye is in
+ * front of, which can be a room ahead of or behind the one the player is in.
+ */
+void m3dr_draw_cam(M3DR *r, MAZE *maze, const MAZEVIEW *view, const m3dr_cam *cam, int thread_on,
+		   int colbase, const m3dr_sink *sink, m3dr_info *info);
 
 #endif

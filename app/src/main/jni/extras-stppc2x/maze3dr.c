@@ -20,6 +20,16 @@
  * side as its window.  A ray leaves a (convex) room through one side only, so
  * the walls that are made are not over one another - only the order the
  * visits are drawn in (the far ones first) matters, to cover the seams.
+ *
+ * The eye.  What is described above is the standard eye.  A picture can also be
+ * made from another one (a m3dr_cam), which is what lets the view go from one
+ * state of the game to the next without a jump: the eye goes forward (it is
+ * still in the middle of the picture, nearer to the room), or it goes round the
+ * middle of the room and looks at it from the side (the sides of the room that
+ * face the eye are not drawn, as if they were glass, so what is seen is still
+ * the inside of the room and what lies beyond its openings).  The rule for every
+ * side of a visited room is the same for every eye: it is drawn if the eye is on
+ * the inner side of its plane.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +47,7 @@
 #define MAX_WIN 40			/* the most corners of a window that is kept */
 #define MAX_PT 200			/* the most corners of a polygon while it is cut */
 #define MIN_AREA 0.15			/* a part of the picture that is less than this is left out */
+#define NEAR_Z 0.02			/* a side that has a corner nearer to the eye than this is not drawn (the eyes that are used never get there) */
 
 #define THREAD_W 0.11			/* how thick the thread is (a room is 1 wide) */
 #define THREAD_DROP 0.30		/* the thread lies this far below the middle of the rooms */
@@ -76,6 +87,19 @@
 #define PAL_TARGET_HI (PAL_FOG + 5)
 #define PAL_TARGET_EDGE (PAL_FOG + 6)
 #define PAL_RIM (PAL_FOG + 8)
+#define PAL_XROLE (PAL_RIM + M3DR_LEVELS)	/* the shades of walls that are between the four of the standard picture, see shade_role() */
+
+/*
+ * How light a wall is depends on the way it faces, as seen from the eye: a wall
+ * in front 1.00, the ones at the sides 0.80, the ceiling 0.92 and the floor 0.66
+ * (so one can tell which way is up when one has rolled over).  The standard
+ * picture only has these four.  When the eye is on its way to the next state a
+ * wall faces it in between, so the lightness goes from one of them to the other
+ * through the shades that are listed after them (the first four are the four
+ * above, and the nearest of all of them is taken).
+ */
+#define N_ROLES 9
+static const double role_light[N_ROLES] = { 1.00, 0.80, 0.92, 0.66, 0.70, 0.75, 0.84, 0.88, 0.96 };
 
 static double fogmix(int level)
 {
@@ -89,7 +113,6 @@ void m3dr_palette(float *rgb)
 		{ 0.92, 0.40, 0.43 },	/* west - east */
 		{ 0.36, 0.52, 0.96 }	/* up - down */
 	};
-	static const double role[4] = { 1.00, 0.80, 0.92, 0.66 };
 	static const double fog[3] = { 0.17, 0.18, 0.24 };
 	static const double line[3] = { 0.04, 0.04, 0.07 };
 	static const double rim[3] = { 0.86, 0.88, 0.96 };
@@ -99,9 +122,14 @@ void m3dr_palette(float *rgb)
 	{
 		double m = fogmix(l);
 		for(c = 0; c < 3; c++)
+		{
 			for(r = 0; r < 4; r++)
 				for(k = 0; k < 3; k++)
-					rgb[(((l * 3 + c) * 4 + r) * 3) + k] = (float)(hue[c][k] * role[r] * (1 - m) + fog[k] * m);
+					rgb[(((l * 3 + c) * 4 + r) * 3) + k] = (float)(hue[c][k] * role_light[r] * (1 - m) + fog[k] * m);
+			for(r = 4; r < N_ROLES; r++)
+				for(k = 0; k < 3; k++)
+					rgb[(PAL_XROLE + (l * 3 + c) * (N_ROLES - 4) + (r - 4)) * 3 + k] = (float)(hue[c][k] * role_light[r] * (1 - m) + fog[k] * m);
+		}
 		for(k = 0; k < 3; k++)
 		{
 			rgb[(PAL_EDGES + l) * 3 + k] = (float)(line[k] * (1 - m) + fog[k] * m);
@@ -153,25 +181,41 @@ static int level_of(double a, int depth)
  * Plain geometry
  */
 
+/* x, y and z are the numbers of the point in the space of the eye: right, up, and how far away */
 static void project(double X, double Y, double Z, double *sx, double *sy)
 {
 	*sx = CENTRE + FOCAL * X / Z;
 	*sy = CENTRE - FOCAL * Y / Z;
 }
 
-/* The corners of a side of the room (i, j, k), on the picture; they go round the side */
-static void face_quad(int i, int j, int k, int rd, double q[8])
+/* A point of the space of the room, in the space of the eye (for the standard eye this is the same point) */
+static void to_eye(const m3dr_cam *cam, const double p[3], double e[3])
+{
+	double d0 = p[0] - cam->eye[0], d1 = p[1] - cam->eye[1], d2 = p[2] - cam->eye[2];
+
+	e[0] = d0 * cam->right[0] + d1 * cam->right[1] + d2 * cam->right[2];
+	e[1] = d0 * cam->up[0] + d1 * cam->up[1] + d2 * cam->up[2];
+	e[2] = d0 * cam->fwd[0] + d1 * cam->fwd[1] + d2 * cam->fwd[2];
+}
+
+/*
+ * The corners of a side of the room (i, j, k), on the picture; they go round the
+ * side.  *zc is how far away (along the way the eye looks) the middle of the side
+ * is.  It returns 0 if a corner is not in front of the eye (the side can't be drawn).
+ */
+static int face_quad(const m3dr_cam *cam, int i, int j, int k, int rd, double q[8], double *zc)
 {
 	double x0 = i - 0.5, x1 = i + 0.5, y0 = j - 0.5, y1 = j + 0.5;
 	double z0 = CAM + k, z1 = CAM + k + 1;
-	double X[4], Y[4], Z[4];
+	double X[4], Y[4], Z[4], mid[3], e[3];
 	int t;
 
 	switch(rd) {
 	case MAZE_D_F:
+	case MAZE_D_B:
 		X[0] = x0; X[1] = x1; X[2] = x1; X[3] = x0;
 		Y[0] = y1; Y[1] = y1; Y[2] = y0; Y[3] = y0;
-		Z[0] = Z[1] = Z[2] = Z[3] = z1;
+		Z[0] = Z[1] = Z[2] = Z[3] = (rd == MAZE_D_F ? z1 : z0);
 		break;
 	case MAZE_D_L:
 	case MAZE_D_R:
@@ -186,7 +230,79 @@ static void face_quad(int i, int j, int k, int rd, double q[8])
 		break;
 	}
 	for(t = 0; t < 4; t++)
-		project(X[t], Y[t], Z[t], &q[2 * t], &q[2 * t + 1]);
+	{
+		double p[3];
+		p[0] = X[t]; p[1] = Y[t]; p[2] = Z[t];
+		to_eye(cam, p, e);
+		if(e[2] < NEAR_Z) return 0;
+		project(e[0], e[1], e[2], &q[2 * t], &q[2 * t + 1]);
+	}
+	if(zc)
+	{
+		mid[0] = (X[0] + X[1] + X[2] + X[3]) / 4;
+		mid[1] = (Y[0] + Y[1] + Y[2] + Y[3]) / 4;
+		mid[2] = (Z[0] + Z[1] + Z[2] + Z[3]) / 4;
+		to_eye(cam, mid, e);
+		*zc = e[2];
+	}
+	return 1;
+}
+
+/*
+ * Which shade (0 .. N_ROLES - 1) a wall that is a side (rd) of a room has, from the way it faces the eye: the nearest
+ * to the lightness that the way it faces gives, which is that of the four of the standard picture when the eye looks
+ * straight at it or along it, and in between otherwise.
+ */
+static int shade_role(const m3dr_cam *cam, int rd)
+{
+	/* the way into the room (the opposite of the way out of it that the side faces) */
+	double n[3] = { 0, 0, 0 }, mr, mu, mf, b, best = 1e9;
+	int i, role = 0;
+
+	switch(rd) {
+	case MAZE_D_F: n[2] = -1; break;
+	case MAZE_D_B: n[2] = 1; break;
+	case MAZE_D_L: n[0] = 1; break;
+	case MAZE_D_R: n[0] = -1; break;
+	case MAZE_D_U: n[1] = -1; break;
+	default: n[1] = 1; break;
+	}
+	mr = n[0] * cam->right[0] + n[1] * cam->right[1] + n[2] * cam->right[2];
+	mu = n[0] * cam->up[0] + n[1] * cam->up[1] + n[2] * cam->up[2];
+	mf = n[0] * cam->fwd[0] + n[1] * cam->fwd[1] + n[2] * cam->fwd[2];
+	b = mf * mf * role_light[0] + mr * mr * role_light[1] + mu * mu * (mu < 0 ? role_light[2] : role_light[3]);
+	for(i = 0; i < N_ROLES; i++)
+	{
+		double d = fabs(role_light[i] - b);
+		if(d < best - 1e-9)
+		{
+			best = d;
+			role = i;
+		}
+	}
+	return role;
+}
+
+/* The colour of a wall of a shade of a hue (0 .. 2) in a fog level */
+static int wall_colour(int level, int cls, int role)
+{
+	if(role < 4) return (level * 3 + cls) * 4 + role;
+	return PAL_XROLE + (level * 3 + cls) * (N_ROLES - 4) + (role - 4);
+}
+
+/* Is the eye on the inner side of the plane of a side of the room (i, j, k)?  (Then it sees the inside of the side.) */
+static int sees_inside(const m3dr_cam *cam, int i, int j, int k, int rd)
+{
+	const double *e = cam->eye;
+
+	switch(rd) {
+	case MAZE_D_F: return e[2] < CAM + k + 1;
+	case MAZE_D_B: return e[2] > CAM + k;
+	case MAZE_D_L: return e[0] > i - 0.5;
+	case MAZE_D_R: return e[0] < i + 0.5;
+	case MAZE_D_U: return e[1] < j + 0.5;
+	default: return e[1] > j - 0.5;
+	}
 }
 
 static double poly_area(const double *p, int n)
@@ -338,6 +454,7 @@ struct M3DR {
 	int npool, cappool;
 	int oom;		/* an allocation failed, so the picture is not complete */
 	int truncated;
+	m3dr_cam cam;		/* the eye of the picture that is being made */
 };
 
 static int reserve(void **p, int *cap, int need, size_t size)
@@ -443,7 +560,8 @@ static const int rk[6] = { 1, -1, 0, 0, 0, 0 };
 
 static void expand(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q)
 {
-	static const int rds[5] = { MAZE_D_F, MAZE_D_L, MAZE_D_R, MAZE_D_U, MAZE_D_D };
+	/* (the back is last: the standard eye never sees the inside of it) */
+	static const int rds[6] = { MAZE_D_F, MAZE_D_L, MAZE_D_R, MAZE_D_U, MAZE_D_D, MAZE_D_B };
 	struct visit v = r->v[q];
 	double win[2 * MAX_WIN];
 	int room, t;
@@ -451,18 +569,15 @@ static void expand(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q)
 	memcpy(win, r->pool + v.woff, sizeof(double) * 2 * v.nw);
 	room = m3d_room(maze, v.x, v.y, v.z);
 	r->v[q].f0 = r->nf;
-	for(t = 0; t < 5; t++)
+	for(t = 0; t < 6; t++)
 	{
 		int rd = rds[t], c, wall, n;
 		double quad[8], poly[2 * MAX_PT];
 
-		/* the eye is in the middle of the picture, so it sees the inside of a side only if it is on that side of it */
-		if(rd == MAZE_D_L && v.i > 0) continue;
-		if(rd == MAZE_D_R && v.i < 0) continue;
-		if(rd == MAZE_D_U && v.j < 0) continue;
-		if(rd == MAZE_D_D && v.j > 0) continue;
+		/* the eye sees the inside of a side only if it is on the inner side of it (for the standard eye, which is in the middle of the picture, that is the left side if the room is not to the right of it, and so on) */
+		if(!sees_inside(&r->cam, v.i, v.j, v.k, rd)) continue;
 
-		face_quad(v.i, v.j, v.k, rd, quad);
+		if(!face_quad(&r->cam, v.i, v.j, v.k, rd, quad, NULL)) continue;
 		n = clip_poly(quad, 4, win, v.nw, poly);
 		if(n < 3 || fabs(poly_area(poly, n)) < MIN_AREA) continue;
 
@@ -574,7 +689,7 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 	int room = m3d_room(maze, v.x, v.y, v.z);
 	int marked = (room & MAZE_ROOM_MARK) != 0;
 	int f, rd, c, side_pass;
-	double mid[3], zc;
+	double mid[3];
 
 	/*
 	 * The sides: the polygons of all of them first, then the lines (a polygon
@@ -587,12 +702,14 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 	for(f = v.f0; f < v.f0 + v.nf; f++)
 	{
 		const struct face *fc = &r->f[f];
-		double quad[8], a, area;
+		double quad[8], a, area, zf;
 		int level, cls, role, fill;
 
 		rd = fc->rd;
 		c = view->compass[rd];
-		a = (rd == MAZE_D_F) ? v.k + 1 : v.k + 0.5;
+		if(!face_quad(&r->cam, v.i, v.j, v.k, rd, quad, &zf)) continue;	/* (it was in front of the eye when it was cut) */
+		/* how far from the back of the first room, as the standard eye sees it: 1 for the front of that room, 0.5 for its sides */
+		a = zf - CAM;
 		level = level_of(a, v.depth);
 
 		if(side_pass == 0)
@@ -602,21 +719,20 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 			else if(fc->kind == K_WALL)
 			{
 				cls = c / 2;
-				role = rd == MAZE_D_F ? 0 : rd == MAZE_D_U ? 2 : rd == MAZE_D_D ? 3 : 1;
-				fill = colbase + (level * 3 + cls) * 4 + role;
+				role = shade_role(&r->cam, rd);
+				fill = colbase + wall_colour(level, cls, role);
 				s->polygon(s->ctx, r->pool + fc->off, fc->n, fill, fill, v.x, v.y, v.z, rd);
 			}
 			continue;
 		}
 
 		if(fc->kind == K_FOG) continue;
-		face_quad(v.i, v.j, v.k, rd, quad);
 		area = fabs(poly_area(quad, 4));
 		/* the lines: round a wall, and round an opening of a room that is marked */
 		if(marked)
 		{
 			/* (thick near, and not thinner than 1.5 far away) */
-			double w = FOCAL * 0.035 / (CAM + a);
+			double w = FOCAL * 0.035 / zf;
 			if(side_pass == 2) continue;
 			if(w < 1.5) w = 1.5;
 			if(w > 4.5) w = 4.5;
@@ -646,7 +762,7 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 			int nr = m3d_room(maze, v.x + cdx[c], v.y + cdy[c], v.z + cdz[c]);
 			if(nr >= 0 && !(nr & MAZE_ROOM_MARK))
 			{
-				double w = FOCAL * RIM_W / (CAM + a);
+				double w = FOCAL * RIM_W / zf;
 				if(w < RIM_MIN) w = RIM_MIN;
 				if(w > RIM_MAX) w = RIM_MAX;
 				if(side_pass == 1)
@@ -661,7 +777,6 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 	mid[0] = v.i;
 	mid[1] = v.j - THREAD_DROP;
 	mid[2] = CAM + v.k + 0.5;
-	zc = mid[2];
 	if(thread_on)
 	{
 		double piece[7][2][3];		/* the middle of the room and the middle of a side of it */
@@ -697,38 +812,235 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 		}
 		for(pass = 0; pass < 2; pass++)
 			for(f = 0; f < np; f++)
-				tube(s, win, v.nw, piece[f][0], piece[f][1], pass, colbase, &v);
+			{
+				double ce[3], me[3];
+				to_eye(&r->cam, piece[f][0], ce);
+				to_eye(&r->cam, piece[f][1], me);
+				if(ce[2] < NEAR_Z || me[2] < NEAR_Z) continue;
+				tube(s, win, v.nw, ce, me, pass, colbase, &v);
+			}
 	}
 
 	/* the target: a ball in the middle of its room */
 	if(room & MAZE_ROOM_TARGET)
 	{
-		double cx, cy, rad;
-		if(q == 0)
+		double cx, cy, rad, wgt, ball[3], e[3];
+
+		ball[0] = v.i;
+		ball[1] = v.j;
+		ball[2] = CAM + v.k + 0.5;
+		to_eye(&r->cam, ball, e);
+		if(e[2] >= NEAR_Z)
 		{
-			cx = cy = CENTRE;
-			rad = TARGET_BIG;
+			project(e[0], e[1], e[2], &cx, &cy);
+			rad = TARGET_R * FOCAL / e[2];
+			/*
+			 * In the room one is in the ball fills the picture (TARGET_BIG, as in the
+			 * original: that is where the eye of the standard picture is, e[2] = 2); from
+			 * the next room (e[2] = 3) on it is as big as it looks.  Between, which is
+			 * where the eye is on its way from one room to the next, it grows from one to
+			 * the other, so that there is no jump when the step is done.
+			 */
+			wgt = 3.0 - e[2];
+			if(wgt < 0) wgt = 0;
+			if(wgt > 1) wgt = 1;
+			rad = rad * (1 - wgt) + TARGET_BIG * wgt;
+			disc(s, win, v.nw, cx, cy, rad, colbase + PAL_TARGET, colbase + PAL_TARGET_EDGE, &v, M3DR_TARGET);
+			disc(s, win, v.nw, cx - 0.32 * rad, cy - 0.32 * rad, 0.36 * rad, colbase + PAL_TARGET_HI, colbase + PAL_TARGET_HI, &v, M3DR_TARGET);
+			if(!info->target_seen || q < *target_q)
+			{
+				info->target_seen = 1;
+				info->target_x = cx;
+				info->target_y = cy;
+				info->target_r = rad;
+				*target_q = q;
+			}
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------
+ * The eye
+ */
+
+void m3dr_cam_standard(m3dr_cam *cam)
+{
+	memset(cam, 0, sizeof(*cam));
+	cam->right[0] = 1;
+	cam->up[1] = 1;
+	cam->fwd[2] = 1;
+}
+
+void m3dr_cam_walk(m3dr_cam *cam, double advance)
+{
+	m3dr_cam_standard(cam);
+	cam->eye[2] = advance;
+}
+
+#define ORBIT_R (CAM + 0.5)		/* how far from the middle of the room the standard eye is */
+#define ORBIT_MIN 0.95			/* ... and the least that is tried (seen from a corner of the room with the picture turned, as near as 1.04 is needed) */
+#define COVER_MARGIN 0.9995		/* what has to be covered is this much of the picture (the lines of the sides that are drawn cover what is left at the edge) */
+#define AIM_MAX 0.0489			/* the eye looks this many radians (2.8 degrees) beside the middle of the room at most */
+
+static void v3_set(double o[3], double a, double b, double c) { o[0] = a; o[1] = b; o[2] = c; }
+
+/* o = a * x + b * y */
+static void v3_comb(double o[3], double a, const double x[3], double b, const double y[3])
+{
+	o[0] = a * x[0] + b * y[0];
+	o[1] = a * x[1] + b * y[1];
+	o[2] = a * x[2] + b * y[2];
+}
+
+/* A vector whose numbers are all whole (to the last digits) is made exactly whole */
+static void v3_snap(double v[3])
+{
+	int i;
+
+	for(i = 0; i < 3; i++)
+		if(fabs(v[i] - floor(v[i] + 0.5)) > 1e-9) return;
+	for(i = 0; i < 3; i++)
+		v[i] = floor(v[i] + 0.5);
+}
+
+/* Does the ray from p along d meet the room (the cube of the first room) in front of p? */
+static int ray_meets_room(const double p[3], const double d[3])
+{
+	static const double lo[3] = { -0.5, -0.5, CAM }, hi[3] = { 0.5, 0.5, CAM + 1 };
+	double t0 = 0, t1 = 1e30;
+	int a;
+
+	for(a = 0; a < 3; a++)
+	{
+		if(fabs(d[a]) < 1e-12)
+		{
+			if(p[a] < lo[a] || p[a] > hi[a]) return 0;
 		}
 		else
 		{
-			project(v.i, v.j, zc, &cx, &cy);
-			rad = TARGET_R * FOCAL / zc;
+			double ta = (lo[a] - p[a]) / d[a], tb = (hi[a] - p[a]) / d[a];
+			if(ta > tb) { double t = ta; ta = tb; tb = t; }
+			if(ta > t0) t0 = ta;
+			if(tb < t1) t1 = tb;
 		}
-		disc(s, win, v.nw, cx, cy, rad, colbase + PAL_TARGET, colbase + PAL_TARGET_EDGE, &v, M3DR_TARGET);
-		disc(s, win, v.nw, cx - 0.32 * rad, cy - 0.32 * rad, 0.36 * rad, colbase + PAL_TARGET_HI, colbase + PAL_TARGET_HI, &v, M3DR_TARGET);
-		if(!info->target_seen || q < *target_q)
+	}
+	return t1 > t0 + 1e-12;
+}
+
+/*
+ * Does an eye at p, with the axes r, u, f, see nothing but the room in the whole
+ * picture?  The picture is a pyramid of rays and the room is convex, so the four
+ * rays through the corners of the picture (and a little beyond them) are enough.
+ */
+static int room_covers_picture(const double p[3], const double r[3], const double u[3], const double f[3])
+{
+	static const int sx[4] = { -1, 1, 1, -1 }, sy[4] = { -1, -1, 1, 1 };
+	double t = (CENTRE / FOCAL) * COVER_MARGIN;
+	int k;
+
+	for(k = 0; k < 4; k++)
+	{
+		double d[3], e[3];
+		v3_comb(e, 1.0, f, sx[k] * t, r);
+		v3_comb(d, 1.0, e, sy[k] * t, u);
+		if(!ray_meets_room(p, d)) return 0;
+	}
+	return 1;
+}
+
+void m3dr_cam_look(m3dr_cam *cam, double yaw, double pitch, double roll)
+{
+	static const double centre[3] = { 0, 0, CAM + 0.5 };
+	double r0[3], u0[3], f0[3], r1[3], u1[3], f1[3], r2[3], u2[3], f2[3];
+	double ay, ap, cy, sy_, cp, sp, cr, sr, ca, sa, lo, hi, dist;
+	double r3[3], u3[3], f3[3], r4[3], u4[3], f4[3], eye[3];
+	int i;
+
+	if(yaw == 0 && pitch == 0 && roll == 0)
+	{
+		m3dr_cam_standard(cam);
+		return;
+	}
+	/* the turn to the right, then the one up about the new right, then the roll about the new forward (as the moves of the game are) */
+	cy = cos(yaw); sy_ = sin(yaw);
+	v3_set(r0, cy, 0, -sy_); v3_set(u0, 0, 1, 0); v3_set(f0, sy_, 0, cy);
+	cp = cos(pitch); sp = sin(pitch);
+	v3_comb(f1, cp, f0, sp, u0);
+	v3_comb(u1, -sp, f0, cp, u0);
+	for(i = 0; i < 3; i++) r1[i] = r0[i];
+	cr = cos(roll); sr = sin(roll);
+	v3_comb(u2, cr, u1, sr, r1);
+	v3_comb(r2, cr, r1, -sr, u1);
+	for(i = 0; i < 3; i++) f2[i] = f1[i];
+
+	/*
+	 * The eye is on the line from the middle of the room back along f1 (that is the
+	 * eye of the standard picture when the angles are quarters of a turn), nearer
+	 * than ORBIT_R to the middle of the room wherever a farther eye would see
+	 * beyond the room (the room, seen from the side, doesn't fill the picture
+	 * the way it does when one looks straight into it), and it looks a little to
+	 * one side of the middle of the room, which makes it possible to stay farther
+	 * away.  Both change smoothly with the angles and are the same all the way
+	 * round (a quarter of a turn on, the room is the same cube).
+	 */
+	ay = AIM_MAX * sin(4 * yaw);
+	ap = AIM_MAX * sin(4 * pitch);
+	ca = cos(ay); sa = sin(ay);
+	v3_comb(f3, ca, f2, sa, r2);
+	v3_comb(r3, ca, r2, -sa, f2);
+	for(i = 0; i < 3; i++) u3[i] = u2[i];
+	ca = cos(ap); sa = sin(ap);
+	v3_comb(f4, ca, f3, sa, u3);
+	v3_comb(u4, ca, u3, -sa, f3);
+	for(i = 0; i < 3; i++) r4[i] = r3[i];
+
+	lo = ORBIT_MIN;
+	hi = ORBIT_R;
+	for(i = 0; i < 3; i++) eye[i] = centre[i] - hi * f1[i];
+	if(room_covers_picture(eye, r4, u4, f4))
+		dist = hi;
+	else
+	{
+		for(i = 0; i < 3; i++) eye[i] = centre[i] - lo * f1[i];
+		if(!room_covers_picture(eye, r4, u4, f4))
+			dist = lo;
+		else
 		{
-			info->target_seen = 1;
-			info->target_x = cx;
-			info->target_y = cy;
-			info->target_r = rad;
-			*target_q = q;
+			int it;
+			for(it = 0; it < 40; it++)
+			{
+				double mid = (lo + hi) / 2;
+				for(i = 0; i < 3; i++) eye[i] = centre[i] - mid * f1[i];
+				if(room_covers_picture(eye, r4, u4, f4)) lo = mid; else hi = mid;
+			}
+			dist = lo;
 		}
+	}
+	/* (at whole quarters of a turn the eye is that of the state that the moves lead to, to the last digit: the picture is its picture) */
+	v3_snap(f1);
+	v3_snap(r4);
+	v3_snap(u4);
+	v3_snap(f4);
+	for(i = 0; i < 3; i++)
+	{
+		cam->eye[i] = centre[i] - dist * f1[i];
+		cam->right[i] = r4[i];
+		cam->up[i] = u4[i];
+		cam->fwd[i] = f4[i];
 	}
 }
 
 void m3dr_draw(M3DR *r, MAZE *maze, const MAZEVIEW *view, int thread_on,
 	       int colbase, const m3dr_sink *s, m3dr_info *info)
+{
+	m3dr_cam cam;
+
+	m3dr_cam_standard(&cam);
+	m3dr_draw_cam(r, maze, view, &cam, thread_on, colbase, s, info);
+}
+
+void m3dr_draw_cam(M3DR *r, MAZE *maze, const MAZEVIEW *view, const m3dr_cam *cam, int thread_on,
+		   int colbase, const m3dr_sink *s, m3dr_info *info)
 {
 	double corners[8] = { 0, 0, PIC, 0, PIC, PIC, 0, PIC };
 	int q, i, seen = 0, target_q = 0;
@@ -745,6 +1057,7 @@ void m3dr_draw(M3DR *r, MAZE *maze, const MAZEVIEW *view, int thread_on,
 	}
 	r->nv = r->nf = r->npool = 0;
 	r->oom = r->truncated = 0;
+	r->cam = *cam;
 
 	/* the six sides must be the six compass directions, each one once */
 	for(i = 0; i < 6; i++)
