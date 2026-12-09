@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maze 3D: what the picture draws now against what it drew before a change of the renderer.
 
-    cmp3d.py OLD_ICONTOOL NEW_ICONTOOL [--sizes 600] [--cases N] [--unit 1]
+    cmp3d.py OLD_ICONTOOL NEW_ICONTOOL [--sizes 600] [--cases N] [--unit 1] [--exact]
 
 Both binaries are icontool (icons/icontool.c) built from the game as it was and as it is.  The same events are played
 into both (random walks, marks, Solve, both views, the information beside and below the picture) and the recorded drawings are compared:
@@ -11,6 +11,10 @@ into both (random walks, marks, Solve, both views, the information beside and be
     the same order with the same numbers, a polygon of the picture may have another shade of the same colour (and the
     shade may only be darker), and the lines of the old drawing must be in the new one in the same order; the lines
     that are new (the light edges of the openings and the dark ones under them) are counted.
+
+--exact asks for more: both views must be the very same drawing, call by call and number by number (the palette may
+have more colours at its end, the ones it had must be the same; for a change of the program that must not change a
+picture: a camera that is not used, say).
 
 --unit is how many pixels a unit of the 450 x 450 picture is in the recordings (1 for icontool with the size 600: the line
 of a wall is 1 wide, the dark line under an edge of an opening is 2.5 or more).
@@ -129,6 +133,28 @@ def compare_real(old, new, sz):
     return None, added
 
 
+def palette_extends(x, y):
+    """is the PALETTE line y the palette x with more colours at its end?"""
+    a = x.split(' ')
+    b = y.split(' ')
+    if len(a) < 2 or len(b) < 2 or a[0] != 'PALETTE' or b[0] != 'PALETTE':
+        return False
+    return b[2:2 + len(a) - 2] == a[2:] and int(b[1]) >= int(a[1])
+
+
+def compare_exact(old, new):
+    if old == new:
+        return None
+    for i, (x, y) in enumerate(zip(old, new)):
+        if x != y:
+            if x.startswith('PALETTE') and palette_extends(x, y):
+                continue
+            return 'line %d differs: %s | %s' % (i, x[:100], y[:100])
+    if len(old) != len(new):
+        return 'the number of lines differs: %d / %d' % (len(old), len(new))
+    return None
+
+
 def main():
     args = sys.argv[1:]
     if len(args) < 2:
@@ -138,6 +164,7 @@ def main():
     size = 600
     ncases = 4
     unit = 1.0
+    exact = '--exact' in args
     i = 2
     while i < len(args):
         if args[i] == '--sizes':
@@ -165,7 +192,14 @@ def main():
                             ev += ['solve']
                         o = run(old_bin, os.path.join(tmp, 'o.txt'), size, game, ev)
                         nw = run(new_bin, os.path.join(tmp, 'n.txt'), size, game, ev)
-                        if view == 0:
+                        if exact:
+                            r = compare_exact(o, nw)
+                            added = 0
+                            if view == 0:
+                                ncl += 1
+                            else:
+                                nre += 1
+                        elif view == 0:
                             r = compare_classic(o, nw)
                             ncl += 1
                             added = 0
