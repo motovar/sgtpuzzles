@@ -485,7 +485,8 @@ static void midend_set_timer(midend *me)
     me->timing = (me->ourgame->is_timed &&
 		  me->ourgame->timing_state(me->states[me->statepos-1].state,
 					    me->ui));
-    if (me->timing || me->flash_time || me->anim_time)
+    if (me->timing || me->flash_time || me->anim_time ||
+        (me->ourgame->ui_timer && me->ui && me->ourgame->ui_timer(me->ui, 0)))
 	activate_timer(me->frontend);
     else
 	deactivate_timer(me->frontend);
@@ -1393,6 +1394,10 @@ void midend_timer(midend *me, float tplus)
     if (me->flash_pos >= me->flash_time || me->flash_time == 0) {
 	me->flash_pos = me->flash_time = 0;
     }
+
+    if (me->ourgame->ui_timer && me->ui &&
+        me->ourgame->ui_timer(me->ui, tplus))
+        need_redraw = true;
 
     if (need_redraw)
         midend_redraw(me);

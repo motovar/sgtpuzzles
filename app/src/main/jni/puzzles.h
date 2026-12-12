@@ -789,6 +789,16 @@ struct game {
     /* Optional: a single logically deducible next move for the current position. */
     char *(*hint)(const game_state *orig, const game_state *curr,
                   const char **error);
+    /*
+     * Optional: an animation that belongs to the game_ui and not to a move
+     * (a picture that follows a finger and then settles to the state of the
+     * game, say).  Called with dt == 0 to ask whether such an animation is
+     * going on (the midend then keeps the timer running), and with dt > 0 (the
+     * seconds that have gone by) to advance it; returns true when the picture
+     * is to be drawn again (it must also do so for the last step, the one that
+     * ends the animation).  It is called from the timer of the midend only.
+     */
+    bool (*ui_timer)(game_ui *ui, float dt);
 };
 
 #define GET_HANDLE_AS_TYPE(dr, type) ((type*)((dr)->handle))
