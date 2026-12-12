@@ -878,9 +878,8 @@ void m3dr_cam_walk(m3dr_cam *cam, double advance)
 }
 
 #define ORBIT_R (CAM + 0.5)		/* how far from the middle of the room the standard eye is */
-#define ORBIT_MIN 0.95			/* ... and the least that is tried (seen from a corner of the room with the picture turned, as near as 1.04 is needed) */
+#define ORBIT_MIN 0.95			/* ... and the least that is tried (seen from a corner of the room with the picture turned, as near as 1.17 is needed) */
 #define COVER_MARGIN 0.9995		/* what has to be covered is this much of the picture (the lines of the sides that are drawn cover what is left at the edge) */
-#define AIM_MAX 0.0489			/* the eye looks this many radians (2.8 degrees) beside the middle of the room at most */
 
 static void v3_set(double o[3], double a, double b, double c) { o[0] = a; o[1] = b; o[2] = c; }
 
@@ -952,8 +951,8 @@ void m3dr_cam_look(m3dr_cam *cam, double yaw, double pitch, double roll)
 {
 	static const double centre[3] = { 0, 0, CAM + 0.5 };
 	double r0[3], u0[3], f0[3], r1[3], u1[3], f1[3], r2[3], u2[3], f2[3];
-	double ay, ap, cy, sy_, cp, sp, cr, sr, ca, sa, lo, hi, dist;
-	double r3[3], u3[3], f3[3], r4[3], u4[3], f4[3], eye[3];
+	double cy, sy_, cp, sp, cr, sr, lo, hi, dist;
+	double eye[3];
 	int i;
 
 	if(yaw == 0 && pitch == 0 && roll == 0)
@@ -978,31 +977,22 @@ void m3dr_cam_look(m3dr_cam *cam, double yaw, double pitch, double roll)
 	 * eye of the standard picture when the angles are quarters of a turn), nearer
 	 * than ORBIT_R to the middle of the room wherever a farther eye would see
 	 * beyond the room (the room, seen from the side, doesn't fill the picture
-	 * the way it does when one looks straight into it), and it looks a little to
-	 * one side of the middle of the room, which makes it possible to stay farther
-	 * away.  Both change smoothly with the angles and are the same all the way
-	 * round (a quarter of a turn on, the room is the same cube).
+	 * the way it does when one looks straight into it).  It always looks at the
+	 * middle of the room, so the picture is a function of the turn alone (not of
+	 * the angles that make it): a drag that is made into moves at its end goes
+	 * on from the very picture that was shown.  The distance changes smoothly with
+	 * the turn and is the same all the way round (a quarter of a turn on, the room
+	 * is the same cube).
 	 */
-	ay = AIM_MAX * sin(4 * yaw);
-	ap = AIM_MAX * sin(4 * pitch);
-	ca = cos(ay); sa = sin(ay);
-	v3_comb(f3, ca, f2, sa, r2);
-	v3_comb(r3, ca, r2, -sa, f2);
-	for(i = 0; i < 3; i++) u3[i] = u2[i];
-	ca = cos(ap); sa = sin(ap);
-	v3_comb(f4, ca, f3, sa, u3);
-	v3_comb(u4, ca, u3, -sa, f3);
-	for(i = 0; i < 3; i++) r4[i] = r3[i];
-
 	lo = ORBIT_MIN;
 	hi = ORBIT_R;
 	for(i = 0; i < 3; i++) eye[i] = centre[i] - hi * f1[i];
-	if(room_covers_picture(eye, r4, u4, f4))
+	if(room_covers_picture(eye, r2, u2, f2))
 		dist = hi;
 	else
 	{
 		for(i = 0; i < 3; i++) eye[i] = centre[i] - lo * f1[i];
-		if(!room_covers_picture(eye, r4, u4, f4))
+		if(!room_covers_picture(eye, r2, u2, f2))
 			dist = lo;
 		else
 		{
@@ -1011,22 +1001,22 @@ void m3dr_cam_look(m3dr_cam *cam, double yaw, double pitch, double roll)
 			{
 				double mid = (lo + hi) / 2;
 				for(i = 0; i < 3; i++) eye[i] = centre[i] - mid * f1[i];
-				if(room_covers_picture(eye, r4, u4, f4)) lo = mid; else hi = mid;
+				if(room_covers_picture(eye, r2, u2, f2)) lo = mid; else hi = mid;
 			}
 			dist = lo;
 		}
 	}
 	/* (at whole quarters of a turn the eye is that of the state that the moves lead to, to the last digit: the picture is its picture) */
 	v3_snap(f1);
-	v3_snap(r4);
-	v3_snap(u4);
-	v3_snap(f4);
+	v3_snap(r2);
+	v3_snap(u2);
+	v3_snap(f2);
 	for(i = 0; i < 3; i++)
 	{
 		cam->eye[i] = centre[i] - dist * f1[i];
-		cam->right[i] = r4[i];
-		cam->up[i] = u4[i];
-		cam->fwd[i] = f4[i];
+		cam->right[i] = r2[i];
+		cam->up[i] = u2[i];
+		cam->fwd[i] = f2[i];
 	}
 }
 
