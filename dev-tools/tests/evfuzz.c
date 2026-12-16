@@ -13,6 +13,11 @@
  *                      between; the ticks of the timer of the other events are of random lengths too (also 0).  The
  *                      animations that belong to the game_ui (Maze 3D: the way back of the picture after a drag) are
  *                      played through midend_timer this way.
+ *   EVSIZE=...         the size of the window: not set - the smallest that the game can be drawn in (a tile of one pixel, a window
+ *                      of a few: the case that breaks games that divide by it, but not the size that anybody has),
+ *                      "pref" - the size that the game likes (its preferred tile size), "WxH" - the biggest that fits in
+ *                      W x H pixels (EVSIZE=360x640 is a phone held upright, 800x400 one that lies); the presses and drags
+ *                      of the finger are in the window.
  *   EVCHECK=1          draws through a drawing API that checks every call instead of the one that draws nothing:
  *                      the colour numbers have to be those of the game (polygons and circles need an outline colour),
  *                      the numbers have to be finite, drawing has to be between start_draw and end_draw, clip and
@@ -139,6 +144,18 @@ static bool bread(void *ctx, void *out, int len)
     memcpy(out, r->b->p + r->pos, len); r->pos += len; return true;
 }
 
+/* the size of the window (EVSIZE, see the top of the file); *w and *h are what the game makes of it */
+static void size_window(midend *me, int *w, int *h)
+{
+    const char *sz = getenv("EVSIZE");
+    bool user = false;
+    *w = *h = 0;
+    if (sz && !strcmp(sz, "pref")) *w = *h = 100000;
+    else if (sz && sscanf(sz, "%dx%d", w, h) == 2) user = true;
+    midend_size(me, w, h, user, 1.0);
+    chk_w = *w; chk_h = *h;
+}
+
 /* the preferences of the game (EVPREFS): "kw:n,kw:n" are set, "random" sets one of them to a random value now and then */
 static int evprefs_random;
 static void set_prefs_from(midend *me, const char *list)
@@ -262,11 +279,12 @@ int main(int argc, char **argv)
             if (midend_game_id(me, idbuf)) continue;
             midend_new_game(me);
             if (getenv("EVPREFS")) set_prefs_from(me, getenv("EVPREFS"));
-            w = h = 0; midend_size(me, &w, &h, false, 1.0); chk_w = w; chk_h = h;
+            size_window(me, &w, &h);
             midend_redraw(me);
             for (e = 0; e < nevents; e++) {
                 int k = rnd(100), x = rnd(w + 40) - 20, y = rnd(h + 40) - 20, b;
-                if (evprefs_random && rnd(40) == 0) { random_pref(me); midend_redraw(me); }
+                /* (a preference can change the size of the game - Maze 3D puts the information below the picture - and then the front end sizes it again) */
+                if (evprefs_random && rnd(40) == 0) { random_pref(me); size_window(me, &w, &h); midend_redraw(me); }
                 if (evdrag && (int)rnd(100) < evdrag) { gesture(me, w, h); midend_redraw(me); total++; continue; }
                 if (getenv("EVTRACE")) { fprintf(stderr, "[%s seed %d ev %d] k=%d x=%d y=%d\n", idbuf, seed0 + s, e, k, x, y); }
                 if (k < 55) {
@@ -296,11 +314,11 @@ int main(int argc, char **argv)
                     r.b = &bb; r.pos = 0;
                     { const char *er = midend_deserialise(me, bread, &r); if (er) { printf("%s: deserialise: %s\n", idbuf, er); } }
                     free(bb.p);
-                    w = h = 0; midend_size(me, &w, &h, false, 1.0); chk_w = w; chk_h = h;
+                    size_window(me, &w, &h);
                 } else if (k < 96) { char *gid = midend_get_game_id(me); sfree(gid); }
                 else if (k < 97) { midend_force_redraw(me); }
                 else if (k < 98) { midend_timer(me, evdrag ? evdts[rnd(6)] : 0.05F); }
-                else { midend_new_game(me); if (getenv("EVPREFS")) set_prefs_from(me, getenv("EVPREFS")); w = h = 0; midend_size(me, &w, &h, false, 1.0); chk_w = w; chk_h = h; }
+                else { midend_new_game(me); if (getenv("EVPREFS")) set_prefs_from(me, getenv("EVPREFS")); size_window(me, &w, &h); }
                 midend_redraw(me);
                 total++;
             }

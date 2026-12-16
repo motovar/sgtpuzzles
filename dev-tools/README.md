@@ -17,6 +17,10 @@ with Pillow for the icons).
   drawing API that checks every call instead of the one that draws nothing (colour numbers of the game, an outline colour for
   polygons and circles, finite numbers, drawing only between start_draw and end_draw, clip and unclip that match),
   `EVCHECK=bounds` also wants everything inside the window (3 pixels for outlines, a thick line may go over by its width).
+  `EVSIZE=...` is the size of the window: not set - the smallest that the game can be drawn in (a tile of one pixel; it breaks
+  what divides by it, but nobody has that size), `pref` - the size that the game likes, `WxH` - the biggest that fits in W x H pixels
+  (`360x640`: a phone held upright, `800x400`: one that lies), and the fingers of `EVDRAG` are in that window; the window is sized
+  again after every random preference (a preference can change the size of a game).
   `EVDRAG=n` makes n percent of the events a gesture of the finger (a press, up to 40 drags in a line or wandering with ticks
   of the timer between them, a release - mostly where the finger is, sometimes elsewhere, sometimes none - ticks of the timer
   after it, and undo or redo in between), and gives the other ticks of the timer random lengths (also 0): the animations that
@@ -85,8 +89,15 @@ with Pillow for the icons).
     `pose_compose` (after a move the eye is where it was: 100000 random moves with a pose on the picture, the jump is below
     1e-12 wherever the pose follows the move), the settling with a clock of the test, the three settings of Animation, keys and
     preferences during a drag, and `b/m3ddrag [n]` random touches with random preferences whose moves are made
-    (4.9 million checks for 20000; `ASAN=1` for the sanitizers).  `evfuzz` with `EVPREFS="view:1,drag:2,anim:2"` (or `random`) and
-    `EVDRAG=50` plays the settings and gestures through the midend.
+    (4.9 million checks for 20000; `ASAN=1` for the sanitizers); what the game starts with (Real 3D, a drag that only looks, taps
+    and buttons that walk) is checked in every direction of a drag from the middle and the edges.  `evfuzz` with
+    `EVPREFS="view:1,dragmode:2,anim:2"` (or `random`), `EVSIZE=360x640` and `EVDRAG=50` plays the settings and gestures through the midend
+    (the keyword of Drag is `dragmode`: `drag` was the one that a version that started with Look and walk saved).
+  - `tests/m3dprefs.c` (build it with the game file `maze3d.c` like `evfuzz`: `sh nb.sh prog maze3d $JNI/extras-stppc2x/maze3d.c tests/m3dprefs.c m3dprefs
+    -I$JNI/extras-stppc2x`, `XSRC` as for `m3drules`): the saved preferences read the way the front end reads them (`midend_load_prefs`): a game with
+    none starts in the Real 3D view with a finger that looks; the files of the earlier version (all 108 combinations of its values, the old `drag=`
+    line in them) are read without a fault, the old line is skipped and all the others count; what the game saves reads back; a value that is not
+    known makes the midend refuse the whole file (the reason why no value of a saved preference may be taken away, and a new keyword is how a default is changed).
   - `tests/m3dpath.c` (build it like `m3dview`): the keys that take one from the start of a game to a given room and way of
     facing - for looking at a picture that somebody saw: `m3dpath x y z target double seed px py pz ori` prints the game ID
     and `key:NN ...` for `icons/icontool` (a shortest way, by a breadth first search over rooms and orientations).

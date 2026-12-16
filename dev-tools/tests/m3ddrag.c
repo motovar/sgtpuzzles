@@ -1025,10 +1025,91 @@ static void test_key_in_drag(void)
     printf("keys in a drag: %d checks, %d failures\n", checks, failures);
 }
 
+/*
+ * What the game starts with (new_ui, no saved preferences): the Real 3D view, and a finger that only looks around - a
+ * drag that goes up and down tilts the view as a sideways one turns it, whatever the way it goes and wherever it comes
+ * down, and never walks; the way forward is the tap on the middle (the button Fwd, Back).
+ */
+static void test_defaults(void)
+{
+    struct world *w = new_world("7x7x7cws", "defaults", 1, D_WALK, DIR_FINGER, A_ALL, 3);
+    config_item *cfg;
+    int dirn, start, e, i, v;
+    static const int dx[8] = { 1, 0, -1, 0, 1, 1, -1, -1 }, dy[8] = { 0, 1, 0, -1, 1, -1, 1, -1 };
+    static const int ys[4] = { 20, 225, 330, 430 };
+
+    GAMESYM.free_ui(w->ui);
+    w->ui = GAMESYM.new_ui(w->s);
+    cfg = GAMESYM.get_prefs(w->ui);
+    CHECK(cfg[0].u.choices.selected == 1, "the view that the game starts with is %d, not Real 3D", cfg[0].u.choices.selected);
+    CHECK(cfg[1].u.choices.selected == 0, "the information that the game starts with is %d, not Automatic", cfg[1].u.choices.selected);
+    CHECK(cfg[2].u.choices.selected == D_LOOK, "the drag that the game starts with is %d, not Look", cfg[2].u.choices.selected);
+    CHECK(cfg[3].u.choices.selected == DIR_FINGER && cfg[4].u.choices.selected == A_ALL, "direction %d, animation %d", cfg[3].u.choices.selected, cfg[4].u.choices.selected);
+    free_cfg(cfg);
+
+    /* straight up and straight down, from the middle: one quarter turn up or down, no step */
+    for (v = 0; v < 2; v++) {
+        struct touch t;
+        struct result r;
+        char want[8];
+        t.x0 = 225; t.y0 = v ? 120 : 330; t.ex = 0; t.ey = v ? 10 : -10; t.n = 20; t.dt = 0.016; t.t0 = 1.0; t.rest = 1.0;
+        r = play(w, &t, NULL);
+        expect_string(0, v ? -1 : 1, 0, want);
+        CHECK(r.kind == '!' && r.move && strcmp(r.move, want) == 0, "a drag %s from the middle made '%c' \"%s\", wanted \"%s\"", v ? "down" : "up", r.kind, r.move ? r.move : "", want);
+        drop(&r);
+        CHECK(!wb_ui_down(w->ui), "the finger is down");
+        wb_set_pose(w->ui, 0, 0, 0, 0);
+    }
+
+    /* every way, from the middle and from the edges: the drag looks, it never walks, and what comes of it has no step in it */
+    for (dirn = 0; dirn < 8; dirn++) for (start = 0; start < 4; start++) for (e = 1; e <= 40; e += (e < 10 ? 3 : 15)) {
+        int x0 = 225, y0 = ys[start], locked_at = -1, k;
+        double now = 1.0;
+        struct result r;
+        char want[8];
+        int x = x0, y = y0;
+        r = send(w->s, w->ui, w->ds, x0, y0, LEFT_BUTTON, now);
+        drop(&r);
+        for (i = 1; i <= 120; i++) {
+            x = x0 + i * e * dx[dirn]; y = y0 + i * e * dy[dirn];
+            now += 0.016;
+            r = send(w->s, w->ui, w->ds, x, y, LEFT_DRAG, now);
+            drop(&r);
+            if (locked_at < 0 && (abs(x - x0) >= SLOP || abs(y - y0) >= SLOP)) locked_at = i;
+            if (locked_at >= 0) CHECK(wb_ui_dmode(w->ui) == M_LOOK, "dir %d from y %d e %d: the drag walks (mode %d)", dirn, y0, e, wb_ui_dmode(w->ui));
+            CHECK(wb_pose(w->ui, 3) == 0, "dir %d from y %d e %d: a walk of %.4f in the pose", dirn, y0, e, wb_pose(w->ui, 3));
+            if (y < -3000 || y > 3000 || x < -3000 || x > 3000) break;
+        }
+        for (k = 0; k < 3; k++) CHECK(fabs(wb_pose(w->ui, k)) < 1e6, "pose %d is %g", k, wb_pose(w->ui, k));
+        /* lifted a long time after the last event: no flick - the nearest whole quarters, turns and tilts only */
+        expect_string((int)nearest(wb_pose(w->ui, 0)), (int)nearest(wb_pose(w->ui, 1)), 0, want);
+        r = send(w->s, w->ui, w->ds, x, y, LEFT_RELEASE, now + 5.0);
+        if (want[0]) CHECK(r.kind == '!' && r.move && strcmp(r.move, want) == 0, "dir %d from y %d e %d: the release made '%c' \"%s\", wanted \"%s\"", dirn, y0, e, r.kind, r.move ? r.move : "", want);
+        else CHECK(r.kind == '~', "dir %d from y %d e %d: no move, and the release gave '%c'", dirn, y0, e, r.kind);
+        if (r.move) CHECK(strchr(r.move, L_FWD) == NULL && strchr(r.move, L_BACK) == NULL, "a step in the move of a drag that only looks: \"%s\"", r.move);
+        drop(&r);
+        wb_set_pose(w->ui, 0, 0, 0, 0);
+    }
+
+    /* the way forward is the tap on the middle (and the way back the button: Back is a key of its own) */
+    {
+        struct result a = send(w->s, w->ui, w->ds, 225, 225, LEFT_BUTTON, 50.0), b = send(w->s, w->ui, w->ds, 225, 225, LEFT_RELEASE, 50.05);
+        CHECK(a.kind == '.' && b.kind == '!' && b.move && b.move[0] == L_FWD && b.move[1] == 0, "a tap on the middle gave '%c' '%c' \"%s\"", a.kind, b.kind, b.move ? b.move : "");
+        drop(&a); drop(&b);
+        {
+            struct result k = send(w->s, w->ui, w->ds, 0, 0, 'b', 51.0);
+            CHECK(k.kind == '!' && k.move && k.move[0] == L_BACK && k.move[1] == 0, "the key b gave '%c' \"%s\"", k.kind, k.move ? k.move : "");
+            drop(&k);
+        }
+    }
+    free_world(w);
+    printf("defaults: %d checks, %d failures\n", checks, failures);
+}
+
 static void test_prefs(void)
 {
     static const char *const names[] = { "View", "Information", "Drag (Real 3D)", "Drag direction", "Animation (Real 3D)" };
-    static const char *const kws[] = { "view", "panel", "drag", "dragdir", "anim" };
+    static const char *const kws[] = { "view", "panel", "dragmode", "dragdir", "anim" };
     static const int nchoice[] = { 2, 3, 3, 2, 3 };
     struct world *w = new_world("5x5x5cws", "prefs", 1, D_WALK, DIR_FINGER, A_ALL, 1);
     config_item *cfg = GAMESYM.get_prefs(w->ui);
@@ -1064,13 +1145,13 @@ static void test_prefs(void)
         CHECK(c2[i].u.choices.selected == v, "preference %s: set %d, got %d", names[i], v, c2[i].u.choices.selected);
         free_cfg(c2);
     }
-    /* a value that is not one of the choices is taken as the default */
+    /* a value that is not one of the choices is taken as the default (the finger looks) */
     cfg[4].u.choices.selected = 9;
     cfg[2].u.choices.selected = 9;
     GAMESYM.set_prefs(w->ui, cfg);
     free_cfg(cfg);
     cfg = GAMESYM.get_prefs(w->ui);
-    CHECK(cfg[4].u.choices.selected == A_ALL && cfg[2].u.choices.selected == D_WALK, "garbage in the preferences: %d %d", cfg[4].u.choices.selected, cfg[2].u.choices.selected);
+    CHECK(cfg[4].u.choices.selected == A_ALL && cfg[2].u.choices.selected == D_LOOK, "garbage in the preferences: %d %d", cfg[4].u.choices.selected, cfg[2].u.choices.selected);
     free_cfg(cfg);
     free_world(w);
     printf("preferences: %d checks, %d failures\n", checks, failures);
@@ -1267,6 +1348,7 @@ int main(int argc, char **argv)
     test_settle();
     test_anim();
     test_key_in_drag();
+    test_defaults();
     test_prefs();
     test_random(nrandom);
 
