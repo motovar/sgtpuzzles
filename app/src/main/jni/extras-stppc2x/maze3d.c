@@ -52,10 +52,12 @@ enum { PANEL_AUTO, PANEL_BESIDE, PANEL_BELOW };
  * Dragging a finger over the picture (the preferences Drag, Drag direction and Animation, for the Real 3D view).
  *
  * The picture follows the finger.  The eye is moved from where the state that is shown has it by a "pose"
- * (game_ui.pose): sideways the finger turns the view (yaw), up and down it walks forward and back - or, if the drag
- * came down at the top or the bottom of the picture (or Drag is Look), it looks up and down (pitch).  A pose is a
- * turn or a walk, never both (what the drag has become is decided when it has gone past DRAG_TAP_SLOP; before that it
- * is a tap and does what a tap does in the Classic view).  When the finger is lifted the state of the game goes to
+ * (game_ui.pose): the finger turns the view (yaw: sideways) and tilts it (pitch: up and down) - that is what Drag
+ * Look does and what the game starts with: a drag only looks around, walking is for a tap (the middle of the
+ * picture, the button Fwd or Back).  Drag Look and walk is the older way (still there, for who likes it): an up and
+ * down drag walks forward and back - unless it came down at the top or the bottom of the picture - and a sideways
+ * one turns.  A pose is a turn or a walk, never both (what the drag has become is decided when it has gone past
+ * DRAG_TAP_SLOP; before that it is a tap and does what a tap does in the Classic view).  When the finger is lifted the state of the game goes to
  * the nearest whole quarters of a turn, or whole rooms (a quick flick takes the one that it was going to), as the
  * moves that make it - one move string, so a drag is one step of undo - and the picture settles to the state, as it
  * does if the finger is lifted where it came down, or if there is no way that way.  Past the last room that there is
@@ -155,7 +157,7 @@ enum {
 struct game_ui {
 	int view3d;	/* View: 0 the classic drawing, 1 the perspective ("Real 3D") picture */
 	int panel;	/* Information: PANEL_AUTO, PANEL_BESIDE or PANEL_BELOW */
-	int drag;	/* Drag: DRAG_OFF, DRAG_LOOK or DRAG_WALK (Real 3D only) */
+	int drag;	/* Drag: DRAG_OFF, DRAG_LOOK (what the game starts with) or DRAG_WALK (Real 3D only) */
 	int dragdir;	/* Drag direction: DRAGDIR_FINGER or DRAGDIR_PICTURE */
 	int anim;	/* Animation: ANIM_OFF, ANIM_DRAG or ANIM_ALL */
 
@@ -722,9 +724,9 @@ static game_ui *new_ui(const game_state *state)
 {
    game_ui *ui = snew(game_ui);
    memset(ui, 0, sizeof *ui);
-   ui->view3d = 0;		/* the classic drawing is what the game always had */
+   ui->view3d = 1;		/* the perspective picture is what the game starts with (the classic drawing is a choice of View) */
    ui->panel = PANEL_AUTO;
-   ui->drag = DRAG_WALK;
+   ui->drag = DRAG_LOOK;
    ui->dragdir = DRAGDIR_FINGER;
    ui->anim = ANIM_ALL;
    return ui;
@@ -760,8 +762,15 @@ static config_item *get_prefs(game_ui *ui)
 	ret[PREF_PANEL].u.choices.choicekws = ":auto:beside:below";
 	ret[PREF_PANEL].u.choices.selected = ui->panel;
 
+	/*
+	 * (The keyword was "drag" when Look and walk was what the game started with.  A phone that has that saved
+	 * would go on walking where the finger goes up and down - the one that is saved is read before the game
+	 * starts - so the keyword is a new one and what was saved under the old one is left alone: it is skipped,
+	 * as a keyword of another version is.  Not a new set of values: a value that is not known makes the whole
+	 * preferences file fail, and none of it is used.)
+	 */
 	ret[PREF_DRAG].name = "Drag (Real 3D)";
-	ret[PREF_DRAG].kw = "drag";
+	ret[PREF_DRAG].kw = "dragmode";
 	ret[PREF_DRAG].type = C_CHOICES;
 	ret[PREF_DRAG].u.choices.choicenames = ":Off:Look:Look and walk";
 	ret[PREF_DRAG].u.choices.choicekws = ":off:look:walk";
@@ -793,7 +802,7 @@ static void set_prefs(game_ui *ui, const config_item *cfg)
 	ui->panel = cfg[PREF_PANEL].u.choices.selected;
 	if(ui->panel < PANEL_AUTO || ui->panel > PANEL_BELOW) ui->panel = PANEL_AUTO;
 	ui->drag = cfg[PREF_DRAG].u.choices.selected;
-	if(ui->drag < DRAG_OFF || ui->drag > DRAG_WALK) ui->drag = DRAG_WALK;
+	if(ui->drag < DRAG_OFF || ui->drag > DRAG_WALK) ui->drag = DRAG_LOOK;
 	ui->dragdir = cfg[PREF_DRAGDIR].u.choices.selected == 1 ? DRAGDIR_PICTURE : DRAGDIR_FINGER;
 	ui->anim = cfg[PREF_ANIM].u.choices.selected;
 	if(ui->anim < ANIM_OFF || ui->anim > ANIM_ALL) ui->anim = ANIM_ALL;
@@ -1904,10 +1913,10 @@ static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int t
 	"Right click to mark."};
    /* (with dragging in the Real 3D view) */
    static const char *const inst_look[] = {
-	"Drag to look",
-	"around, any way.",
-	"Click on centre to",
-	"move forward.",
+	"Drag: look around",
+	"(turn, tilt).",
+	"Tap middle: forward;",
+	"button Back: back.",
 	"Corners to spin",
 	"(roll).",
 	"Long press to mark."};
@@ -2032,7 +2041,7 @@ static void draw_info_below(drawing *dr, double sz, const MAZEVIEW *view, int th
     }
     else if(dragging == DRAG_LOOK)
     {
-	static const char *const l[] = { "Drag: look around, any way you like.", "Tap the middle: forward. Corners: roll.", "Long press: mark." };
+	static const char *const l[] = { "Drag: look around - turn and tilt, any way you like.", "Tap the middle: forward; button Back: back.", "Corners: roll. Long press: mark." };
 	int t;
 	for(t = 0; t < 3; t++)
 	    draw_text(dr, scale(171), scale(524 + 14 * t), FONT_VARIABLE, fit_size(sz, (int)strlen(l[t]), 11, 326), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, l[t]);

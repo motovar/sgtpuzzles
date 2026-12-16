@@ -19,7 +19,7 @@ which shows up as a yellow disc (in the <em>Real 3D</em> view a golden ball)
 at the end of a passage when you can see it. The picture can be drawn in
 two ways, <a href="#maze3d-views">Classic</a> and
 <a href="#maze3d-views">Real 3D</a>, as the preference <em>View</em>
-says.</p>
+says (the game starts with <em>Real 3D</em>).</p>
 <h2 id="maze3d-picture">What you see</h2>
 <p>(This is the Classic view; the <a href="#maze3d-views">Real 3D</a> view is
 described below.) The big square on the left is the view along the passage you are
@@ -53,11 +53,11 @@ game and the number of a game are the same in both views, and you can switch
 between them at any time, in the middle of a game too.</p>
 <dl>
     <dt>Classic</dt>
-    <dd>The drawing that the game has always had, and the default: the
+    <dd>The drawing that the game has always had: the
         passage as a tunnel of rectangles, up to eight cells ahead, as
         described above.</dd>
     <dt>Real 3D</dt>
-    <dd>What you would really see. You stand a little behind the middle of
+    <dd>What you would really see, and what the game starts with. You stand a little behind the middle of
         your cell, so that its four walls fill the edges of the picture, the
         cells are cubes, and every wall is drawn the way a camera sees it:
         a true perspective, in which an opening to the side, up or down is
@@ -106,30 +106,32 @@ takes it away again. The markers are only there to help you remember
 where you have been.</li>
 </ul>
 <p>In the <a href="#maze3d-views">Real 3D</a> view you can also
-<strong>drag</strong> a finger over the picture, and the picture follows it
-(the preferences <a href="#maze3d-preferences"><em>Drag</em></a>,
+<strong>drag</strong> a finger over the picture to look around, and the
+picture follows it (the preferences <a href="#maze3d-preferences"><em>Drag</em></a>,
 <em>Drag direction</em> and <em>Animation</em> change or turn it off):</p>
 <ul>
-<li>drag <strong>sideways</strong> to turn your view left or right, as far as
-you like (a third of the width of the picture is a quarter of a turn);
-any drag that is not mostly up or down looks around in both ways at once,
-up and down as well;</li>
-<li>drag <strong>up</strong> to walk forwards and <strong>down</strong> to
-walk backwards (a quarter of the height of the picture is one cell). Where a
-wall is in the way you can pull the picture a little further and it comes
-back;</li>
-<li>a drag that begins in the <strong>top</strong> or <strong>bottom</strong>
-part of the picture (or every drag, with <em>Drag</em> set to
-<em>Look</em>) looks around instead of walking;</li>
+<li>drag <strong>sideways</strong> to turn your view left or right and
+<strong>up or down</strong> to tilt it up or down, as far as you like (a third
+of the width of the picture is a quarter of a turn); a drag that goes both ways
+looks both ways at once;</li>
+<li>a drag only looks around. To walk, <strong>tap the middle</strong> of the
+picture (one cell forwards) or use the buttons <em>Fwd</em> and <em>Back</em>
+below the puzzle;</li>
 <li>when you lift the finger, your view goes to the nearest whole quarter of a
-turn or whole cell (a quick flick goes a little further, the way it was
-going) and the picture settles there. However many turns or cells a drag
-made, it is one move to undo. Lift the finger where it came down, or touch
-with a second finger (to zoom), and the drag is taken back: no move is
-made;</li>
+turn (a quick flick goes a little further, the way it was going) and the
+picture settles there. However many turns a drag made, it is one move to undo.
+Lift the finger where it came down, or touch with a second finger (to zoom),
+and the drag is taken back: no move is made;</li>
 <li>a touch that hardly moves is a tap, and works as described above, and so
 do the long press and the buttons below the puzzle.</li>
 </ul>
+<p>If you like to walk with the finger too, set <em>Drag</em> to <em>Look and
+walk</em>: then a drag that goes mostly <strong>up</strong> walks forwards and
+one that goes mostly <strong>down</strong> walks backwards (a quarter of the
+height of the picture is one cell; where a wall is in the way you can pull the
+picture a little further and it comes back), except a drag that begins in the
+<strong>top</strong> or <strong>bottom</strong> part of the picture, which looks
+around; and a quick flick or a walk is one move as well.</p>
 <p>The buttons below the puzzle have the same moves and some more:
 <em>Fwd</em> and <em>Back</em> walk forwards and backwards, <em>Turn</em>
 turns you right around, <em>Roll L</em> and <em>Roll R</em> roll you, and
@@ -153,7 +155,7 @@ cell. It is a move like any other, so you can undo it.</li>
 <h2 id="maze3d-preferences">Maze 3D preferences</h2>
 <dl>
     <dt>View</dt>
-    <dd><em>Classic</em> (the default) or <em>Real 3D</em>, as described
+    <dd><em>Real 3D</em> (the default) or <em>Classic</em>, as described
         <a href="#maze3d-views">above</a>.</dd>
     <dt>Information</dt>
     <dd>Where the panel (the counts, the target, the size and the compass) is.
@@ -168,17 +170,20 @@ cell. It is a move like any other, so you can undo it.</li>
     <dt>Drag (Real 3D)</dt>
     <dd>What a finger dragged over the picture of the Real 3D view does (the
         Classic view is not changed): <em>Off</em> (only taps), <em>Look</em>
-        (every drag looks around: sideways turns left and right, up and down
-        turns up and down) or <em>Look and walk</em> (the default: a drag that
+        (the default: every drag looks around, sideways turns left and right,
+        up and down tilts up and down; to walk you tap the middle of the
+        picture or use the buttons) or <em>Look and walk</em> (a drag that
         goes mostly up or down walks forwards and backwards, except one that
         begins at the top or the bottom of the picture; every other drag looks
         around).</dd>
     <dt>Drag direction</dt>
     <dd><em>The view goes where the finger goes</em> (the default: drag right
-        to turn right, up to look up or walk forwards) or <em>The picture
-        follows the finger</em> (drag right and the picture moves right,
-        which turns your view to the left; drag down to walk forwards, as if
-        you pulled the floor towards you).</dd>
+        to turn right, up to look up, or to walk forwards with <em>Look and
+        walk</em>) or <em>The picture follows the finger</em> (drag right and
+        the picture moves right, which turns your view to the left; drag down
+        and the picture moves down, which tilts your view up, or walks you
+        forwards with <em>Look and walk</em>, as if you pulled the floor
+        towards you).</dd>
     <dt>Animation (Real 3D)</dt>
     <dd>How the picture of the Real 3D view goes from one place to the next:
         <em>Off</em> (it jumps), <em>After a drag</em> (it settles when you
