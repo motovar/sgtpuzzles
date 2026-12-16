@@ -6,6 +6,13 @@
  *   EVPREFS="view:1"   sets these preferences of the game (keyword:number, for a choice the number of the choice
  *                      from 0, for a boolean 0 or 1) after every new game, and EVPREFS="random" toggles preferences
  *                      at random in between the events, so that both pictures of Maze 3D are played.
+ *   EVDRAG=n           n percent of the events are a gesture of the finger instead: a press, up to 40 drags (a straight
+ *                      line or a wander) with ticks of the timer in between, a release (mostly where the finger is, sometimes
+ *                      somewhere else, sometimes none, so that the next touch comes with this one still down) and ticks of the
+ *                      timer after it (sometimes enough to finish every animation, sometimes not), and undo and redo in
+ *                      between; the ticks of the timer of the other events are of random lengths too (also 0).  The
+ *                      animations that belong to the game_ui (Maze 3D: the way back of the picture after a drag) are
+ *                      played through midend_timer this way.
  *   EVCHECK=1          draws through a drawing API that checks every call instead of the one that draws nothing:
  *                      the colour numbers have to be those of the game (polygons and circles need an outline colour),
  *                      the numbers have to be finite, drawing has to be between start_draw and end_draw, clip and
@@ -176,6 +183,42 @@ static void random_pref(midend *me)
     sfree(title);
 }
 
+/* EVDRAG: a gesture of the finger (see the top of the file) */
+static const float evdts[] = { 0.0F, 0.004F, 0.016F, 0.05F, 0.2F, 1.0F };
+static void gesture(midend *me, int w, int h)
+{
+    int button = rnd(5) == 0 ? RIGHT_BUTTON : LEFT_BUTTON;
+    int drag = button == LEFT_BUTTON ? LEFT_DRAG : RIGHT_DRAG;
+    int release = button == LEFT_BUTTON ? LEFT_RELEASE : RIGHT_RELEASE;
+    int x = rnd(w + 40) - 20, y = rnd(h + 40) - 20;
+    int n = rnd(4) == 0 ? (int)rnd(4) : 1 + (int)rnd(40);
+    int dx = (int)rnd(7) - 3, dy = (int)rnd(7) - 3;
+    int straight = (int)rnd(2), i, r;
+    midend_process_key(me, x, y, button);
+    for (i = 0; i < n; i++) {
+        if (!straight) { dx = (int)rnd(21) - 10; dy = (int)rnd(21) - 10; }
+        else { dx += (int)rnd(3) - 1; dy += (int)rnd(3) - 1; }
+        x += dx * (1 + (int)rnd(8)); y += dy * (1 + (int)rnd(8));
+        midend_process_key(me, x, y, drag);
+        if (rnd(3) == 0) midend_timer(me, evdts[rnd(6)]);
+        if (rnd(10) == 0) midend_redraw(me);
+        if (rnd(60) == 0) midend_process_key(me, 0, 0, rnd(2) ? 'u' : 'r');   /* a key while the finger is down */
+    }
+    r = (int)rnd(20);
+    if (r < 17) midend_process_key(me, x, y, release);
+    else if (r < 19) midend_process_key(me, (int)rnd(w + 40) - 20, (int)rnd(h + 40) - 20, release);
+    /* else no release: the next touch finds this one still down */
+    if (rnd(3) == 0) {
+        int t;     /* the animations run out: 1.5 seconds of 16 ms (and one of 0.7 s at the end) */
+        for (t = 0; t < 94; t++) midend_timer(me, 0.016F);
+        midend_timer(me, 0.7F);
+    } else {
+        int t;
+        for (t = (int)rnd(6); t > 0; t--) midend_timer(me, evdts[rnd(6)]);
+    }
+    if (rnd(5) == 0) midend_process_key(me, 0, 0, rnd(2) ? 'u' : 'r');
+}
+
 int main(int argc, char **argv)
 {
     int nseeds = argc > 1 ? atoi(argv[1]) : 3;
@@ -186,6 +229,8 @@ int main(int argc, char **argv)
     midend *me = midend_new(NULL, g, apip, NULL);
     int id, limit;
     long total = 0;
+    int evdrag = getenv("EVDRAG") ? atoi(getenv("EVDRAG")) : 0;
+    if (getenv("EVDRAG") && evdrag < 1) evdrag = 25;     /* EVDRAG=yes */
 
     if (getenv("EVCHECK")) {
         float *cols = midend_colours(me, &chk_ncol);
@@ -222,6 +267,7 @@ int main(int argc, char **argv)
             for (e = 0; e < nevents; e++) {
                 int k = rnd(100), x = rnd(w + 40) - 20, y = rnd(h + 40) - 20, b;
                 if (evprefs_random && rnd(40) == 0) { random_pref(me); midend_redraw(me); }
+                if (evdrag && (int)rnd(100) < evdrag) { gesture(me, w, h); midend_redraw(me); total++; continue; }
                 if (getenv("EVTRACE")) { fprintf(stderr, "[%s seed %d ev %d] k=%d x=%d y=%d\n", idbuf, seed0 + s, e, k, x, y); }
                 if (k < 55) {
                     static const int mb[] = { LEFT_BUTTON, LEFT_DRAG, LEFT_RELEASE, RIGHT_BUTTON, RIGHT_DRAG, RIGHT_RELEASE, MIDDLE_BUTTON, MIDDLE_DRAG, MIDDLE_RELEASE };
@@ -253,7 +299,7 @@ int main(int argc, char **argv)
                     w = h = 0; midend_size(me, &w, &h, false, 1.0); chk_w = w; chk_h = h;
                 } else if (k < 96) { char *gid = midend_get_game_id(me); sfree(gid); }
                 else if (k < 97) { midend_force_redraw(me); }
-                else if (k < 98) { midend_timer(me, 0.05F); }
+                else if (k < 98) { midend_timer(me, evdrag ? evdts[rnd(6)] : 0.05F); }
                 else { midend_new_game(me); if (getenv("EVPREFS")) set_prefs_from(me, getenv("EVPREFS")); w = h = 0; midend_size(me, &w, &h, false, 1.0); chk_w = w; chk_h = h; }
                 midend_redraw(me);
                 total++;

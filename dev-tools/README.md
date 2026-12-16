@@ -17,6 +17,10 @@ with Pillow for the icons).
   drawing API that checks every call instead of the one that draws nothing (colour numbers of the game, an outline colour for
   polygons and circles, finite numbers, drawing only between start_draw and end_draw, clip and unclip that match),
   `EVCHECK=bounds` also wants everything inside the window (3 pixels for outlines, a thick line may go over by its width).
+  `EVDRAG=n` makes n percent of the events a gesture of the finger (a press, up to 40 drags in a line or wandering with ticks
+  of the timer between them, a release - mostly where the finger is, sometimes elsewhere, sometimes none - ticks of the timer
+  after it, and undo or redo in between), and gives the other ticks of the timer random lengths (also 0): the animations that
+  belong to the game_ui (`ui_timer`, Maze 3D) are played through `midend_timer` that way.
 * `tests/orient.c` - does the parameter string of every preset survive the automatic orientation of the app
   (`GamePlay.orientGameType` swaps `<number>x<number>` when the screen has the other orientation)? Build it as
   the game file's test (`nb.sh prog <game> <game.c> tests/orient.c orient_<game>`, without `-include extras-quiet.h`,
@@ -59,7 +63,11 @@ with Pillow for the icons).
     point is exactly on the line between two windows) by a plain walk through the rooms that has nothing of the renderer,
     and the wall that it meets first - its room and its side - must be the one polygon that covers the point (and no
     point may be left to the fog); `m3dview frames` checks the table of the 24 orientations of the original against turns
-    done with vectors (and that right = forward x up); `m3dview perf` finds the worst places in 8 mazes and times them
+    done with vectors (and that right = forward x up); `m3dview quarter` checks that the eye turned by whole quarters is the
+    eye of the state that the moves of the game lead to (3000 eyes, same picture); `m3dview camray [seeds]` is `ray` for pictures from
+    other eyes (looking about at any angle, walking on up to a room, as the drag of a finger gives them: `m3dr_draw_cam`; 5183 pictures,
+    42 million points: covered once, by the right wall, the first room there, none left to the fog); `m3dview cam <dir> ...` writes such
+    pictures to look at (poses `y30p10`, `w0.4`, ...); `m3dview perf` finds the worst places in 8 mazes and times them
     (and how many rooms are drawn); `m3dview png <dir> <x> <y> <z> <target> <double> <seed> [moves [solve]]` writes
     pictures (`PPM`, convert them) after moves f,b,l,r,u,d,c,a,t,m,h(hint). Of the whole game, in both views, look with
     `icons/icontool OUT.txt 600 8x8x8#7 pref:view:1 step step step` and `python3 icons/frame.py --zoom 1 OUT.png OUT.txt`
@@ -68,13 +76,17 @@ with Pillow for the icons).
     into a directory, `XSRC=<that>/maze3dc.c`) and compare the recorded files without the `PALETTE` line.
   - `tests/m3ddrag.c` (game file `tests/m3dwb_game.c`, which includes `maze3d.c`; `-I<jni>/extras-stppc2x`, `JNI`, `XSRC` as for
     `m3drules`): the finger on the picture of the Real 3D view, sent to `interpret_move` the way the Android front end and the
-    midend send it (press where the finger came down, a drag for every place, a release; a tap is a press and a release).
-    Taps at every point of a grid with jitter and at four sizes of the picture (Classic, Drag off and Drag on all make the move
-    of the zone), a finger that comes down off the picture, straight drags in every direction and zone with the events 1 to 36
-    units apart and up to 900 units long (the number of steps is checked against what the spacing gives), the zone of every
-    row of the picture, the diagonals, and `b/m3ddrag [n]` random touches with random preferences whose moves are made
-    (1.2 million checks; `ASAN=1` for the sanitizers).  `evfuzz` with `EVPREFS="view:1,drag:2"` (or `drag:1`, `dragdir:1`,
-    `random`) plays the settings through the midend.
+    midend send it (press where the finger came down, a drag for every place, a release; a tap is a press and a release),
+    and what the picture does about it: the pose of the eye (turn, look up and down, walk) against the finger for every
+    preference (Classic, Drag off, Look, Look and walk, both directions of the drag), taps at every point of a grid with jitter
+    and at four sizes of the picture, a finger that comes down off the picture, the limits of the walk (every place and way of
+    facing in 5 mazes: the pose stops where the passage ends and the move that is made never goes past it), the move string that
+    the end of a drag makes (turns, walks, flicks, a finger lifted where it came down or taken back by `REVERT_TO_START`),
+    `pose_compose` (after a move the eye is where it was: 100000 random moves with a pose on the picture, the jump is below
+    1e-12 wherever the pose follows the move), the settling with a clock of the test, the three settings of Animation, keys and
+    preferences during a drag, and `b/m3ddrag [n]` random touches with random preferences whose moves are made
+    (4.9 million checks for 20000; `ASAN=1` for the sanitizers).  `evfuzz` with `EVPREFS="view:1,drag:2,anim:2"` (or `random`) and
+    `EVDRAG=50` plays the settings and gestures through the midend.
   - `tests/m3dpath.c` (build it like `m3dview`): the keys that take one from the start of a game to a given room and way of
     facing - for looking at a picture that somebody saw: `m3dpath x y z target double seed px py pz ori` prints the game ID
     and `key:NN ...` for `icons/icontool` (a shortest way, by a breadth first search over rooms and orientations).
