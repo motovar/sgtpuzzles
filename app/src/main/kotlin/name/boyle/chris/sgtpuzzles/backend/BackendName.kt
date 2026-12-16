@@ -74,7 +74,13 @@ sealed class BackendName(
             // Extra puzzles (extras-*) where a touch of a part of the picture means a move, or a
             // swipe over a square sets something (Mosco: the direction of the arrow), or a swipe
             // over the picture is the move (Binary: all the tiles slide that way).
-            BINARY, MAZE3D, MOSCO -> UNMODIFIED
+            BINARY, MOSCO -> UNMODIFIED
+
+            // Maze 3D: a finger on the Real 3D picture turns and walks the view and makes the move
+            // when it is lifted.  A pinch (or a change of the size of the view) that starts while
+            // the finger is down is not meant to make that move: the drag is taken back to where
+            // it started (the game sees a release at the start, and the picture settles back).
+            MAZE3D -> REVERT_TO_START
 
             // For games where a drag can be canceled by going off-screen, do that.
             GALAXIES, MAP, MINES, PATTERN, PEGS, RECT, TENTS, TRACKS, UNTANGLE -> REVERT_OFF_SCREEN

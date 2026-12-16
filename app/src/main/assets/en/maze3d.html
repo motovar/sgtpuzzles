@@ -106,19 +106,27 @@ takes it away again. The markers are only there to help you remember
 where you have been.</li>
 </ul>
 <p>In the <a href="#maze3d-views">Real 3D</a> view you can also
-<strong>drag</strong> a finger over the picture (the preferences
-<a href="#maze3d-preferences"><em>Drag</em></a> and <em>Drag direction</em>
-change or turn it off):</p>
+<strong>drag</strong> a finger over the picture, and the picture follows it
+(the preferences <a href="#maze3d-preferences"><em>Drag</em></a>,
+<em>Drag direction</em> and <em>Animation</em> change or turn it off):</p>
 <ul>
-<li>drag <strong>sideways</strong> to turn your view left or right;</li>
+<li>drag <strong>sideways</strong> to turn your view left or right, as far as
+you like (a third of the width of the picture is a quarter of a turn);
+any drag that is not mostly up or down looks around in both ways at once,
+up and down as well;</li>
 <li>drag <strong>up</strong> to walk forwards and <strong>down</strong> to
-walk backwards (not through a wall);</li>
+walk backwards (a quarter of the height of the picture is one cell). Where a
+wall is in the way you can pull the picture a little further and it comes
+back;</li>
 <li>a drag that begins in the <strong>top</strong> or <strong>bottom</strong>
-part of the picture (or every up and down drag, with <em>Drag</em> set to
-<em>Look</em>) turns your view up or down instead of walking;</li>
-<li>a long drag makes several moves, one for every seventh of the picture or
-so that the finger goes, and a drag that is neither clearly sideways nor
-clearly up or down waits until it is;</li>
+part of the picture (or every drag, with <em>Drag</em> set to
+<em>Look</em>) looks around instead of walking;</li>
+<li>when you lift the finger, your view goes to the nearest whole quarter of a
+turn or whole cell (a quick flick goes a little further, the way it was
+going) and the picture settles there. However many turns or cells a drag
+made, it is one move to undo. Lift the finger where it came down, or touch
+with a second finger (to zoom), and the drag is taken back: no move is
+made;</li>
 <li>a touch that hardly moves is a tap, and works as described above, and so
 do the long press and the buttons below the puzzle.</li>
 </ul>
@@ -160,16 +168,23 @@ cell. It is a move like any other, so you can undo it.</li>
     <dt>Drag (Real 3D)</dt>
     <dd>What a finger dragged over the picture of the Real 3D view does (the
         Classic view is not changed): <em>Off</em> (only taps), <em>Look</em>
-        (sideways turns left and right, up and down turns up and down) or
-        <em>Look and walk</em> (the default: up and down walks forwards and
-        backwards, except in a drag that begins at the top or the bottom of
-        the picture, which looks up or down).</dd>
+        (every drag looks around: sideways turns left and right, up and down
+        turns up and down) or <em>Look and walk</em> (the default: a drag that
+        goes mostly up or down walks forwards and backwards, except one that
+        begins at the top or the bottom of the picture; every other drag looks
+        around).</dd>
     <dt>Drag direction</dt>
     <dd><em>The view goes where the finger goes</em> (the default: drag right
         to turn right, up to look up or walk forwards) or <em>The picture
         follows the finger</em> (drag right and the picture moves right,
         which turns your view to the left; drag down to walk forwards, as if
         you pulled the floor towards you).</dd>
+    <dt>Animation (Real 3D)</dt>
+    <dd>How the picture of the Real 3D view goes from one place to the next:
+        <em>Off</em> (it jumps), <em>After a drag</em> (it settles when you
+        lift the finger; taps and keys jump) or <em>All moves</em> (the
+        default: taps, keys, undo and redo glide to the new view as well, in a
+        fraction of a second; a longer way takes a little longer).</dd>
 </dl>
 <h2 id="maze3d-parameters">Maze 3D parameters</h2>
 <p>These parameters are available from the ‘Custom…’ option on the

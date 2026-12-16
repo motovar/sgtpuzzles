@@ -23,6 +23,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
+#include <time.h>
 
 #include "puzzles.h"
 #include "maze3dc.h"
@@ -48,18 +49,36 @@ enum { LAYOUT_BESIDE, LAYOUT_BELOW };
 enum { PANEL_AUTO, PANEL_BESIDE, PANEL_BELOW };
 
 /*
- * Dragging a finger over the picture (the preferences Drag and Drag direction, for the Real 3D view): sideways
- * turns the view left or right; up and down walks forward and back - or, if the drag came down at the top or the
- * bottom of the picture (or Drag is Look), turns the view up or down.  A step is made for every so many units (of
- * the 450 x 450 of the picture) that the finger goes, so a long drag is several steps; a touch that goes less than
- * DRAG_TAP_SLOP is a tap and does what a tap does in the Classic view.
+ * Dragging a finger over the picture (the preferences Drag, Drag direction and Animation, for the Real 3D view).
+ *
+ * The picture follows the finger.  The eye is moved from where the state that is shown has it by a "pose"
+ * (game_ui.pose): sideways the finger turns the view (yaw), up and down it walks forward and back - or, if the drag
+ * came down at the top or the bottom of the picture (or Drag is Look), it looks up and down (pitch).  A pose is a
+ * turn or a walk, never both (what the drag has become is decided when it has gone past DRAG_TAP_SLOP; before that it
+ * is a tap and does what a tap does in the Classic view).  When the finger is lifted the state of the game goes to
+ * the nearest whole quarters of a turn, or whole rooms (a quick flick takes the one that it was going to), as the
+ * moves that make it - one move string, so a drag is one step of undo - and the picture settles to the state, as it
+ * does if the finger is lifted where it came down, or if there is no way that way.  Past the last room that there is
+ * a way to the picture can be pulled a little (BUMP) and comes back.  The units are those of the picture (450 x 450):
+ * DRAG_TURN_UNITS of the finger are a quarter of a turn, DRAG_WALK_UNITS a room.
  */
 enum { DRAG_OFF, DRAG_LOOK, DRAG_WALK };
 enum { DRAGDIR_FINGER, DRAGDIR_PICTURE };
-#define DRAG_TURN_STEP 64	/* the way that the finger goes for a turn (left, right, up, down) */
-#define DRAG_WALK_STEP 72	/* ... for a step forward or back */
+enum { ANIM_OFF, ANIM_DRAG, ANIM_ALL };		/* the settling of the picture: never, after a drag, after every move */
+enum { DM_NONE, DM_LOOK, DM_WALK };		/* what a touch has become */
+enum { P_YAW, P_PITCH, P_ROLL, P_WALK, P_N };	/* the pose: turns (quarters of a turn) to the right, up, clockwise; rooms forward */
+#define DRAG_TURN_UNITS 160.0	/* the way that the finger goes for a quarter of a turn */
+#define DRAG_WALK_UNITS 110.0	/* ... for a room */
 #define DRAG_TAP_SLOP 24	/* ... that a tap can still be */
 #define DRAG_EDGE 80		/* the top and bottom of the picture, where an up and down drag looks up and down */
+#define DRAG_VERTICAL 13	/* a drag is up and down (walks) where 10 * its height is at least this many times its width */
+#define FLING_TIME 0.12		/* a quick flick goes on for this long (seconds) at the speed that it had ... */
+#define FLING_MAX 0.5		/* ... but no more than this many quarters (or rooms) */
+#define FLING_AGE 0.08		/* a finger that has rested this long before it was lifted does not flick */
+#define BUMP 0.3		/* the rooms that the picture can be pulled past the last one */
+#define SETTLE_MIN 0.12		/* the picture takes this long (seconds) to settle, and this much more for every quarter or room that it has to go, */
+#define SETTLE_PER 0.10
+#define SETTLE_MAX 0.6		/* ... but not longer than this */
 
 /*
  * The Android front end tells how much room the puzzle has (the size of the
@@ -130,23 +149,56 @@ enum {
  */
 
 /*
- * The preferences (View, Information); the game_ui is also required to force a
- * call of changed_state().
+ * The preferences (View, Information, Drag, Drag direction, Animation) and the picture that follows a finger; the
+ * game_ui is also required to force a call of changed_state().
  */
 struct game_ui {
 	int view3d;	/* View: 0 the classic drawing, 1 the perspective ("Real 3D") picture */
 	int panel;	/* Information: PANEL_AUTO, PANEL_BESIDE or PANEL_BELOW */
 	int drag;	/* Drag: DRAG_OFF, DRAG_LOOK or DRAG_WALK (Real 3D only) */
 	int dragdir;	/* Drag direction: DRAGDIR_FINGER or DRAGDIR_PICTURE */
+	int anim;	/* Animation: ANIM_OFF, ANIM_DRAG or ANIM_ALL */
 
-	/* the finger that is on the picture (not kept anywhere: a drag is over with the touch) */
+	/* where the eye is, from the state that is shown (not saved: it is over with the touch) */
+	double pose[P_N];
+	int settling;		/* the pose is going to zero ... */
+	double from[P_N];	/* ... from here ... */
+	double st, sdur;	/* ... and has been at it for st seconds of sdur */
+
+	/* the finger that is on the picture */
 	int down;		/* there is one */
+	int dragged;		/* it has sent a drag (the front end sends them when the finger has gone past its own slop) */
+	int dmode;		/* DM_NONE (not decided: it may be a tap), DM_LOOK or DM_WALK */
 	int sx, sy;		/* where it came down (in the units of the 450 x 450 picture) */
-	int ax, ay;		/* the point that the next step is measured from */
+	int lx, ly;		/* where the pose is measured from: where the drag was decided */
 	int pitchzone;		/* it came down at the top or the bottom of the picture: up and down look, they don't walk */
-	int moved;		/* it has gone further than a tap */
-	int steps;		/* the steps that this drag has made */
+	double bpose[P_N];	/* the pose at that point */
+	int nf, nb;		/* the rooms that it can walk forward and back (not past the target) */
+	double vel[P_N];	/* the speed of the pose (per second) ... */
+	double rpose[P_N], rt;	/* ... measured from this pose, at this time */
+	int ex, ey;		/* where the last event of the finger was, and when (a finger that rests sends none) */
+	double et;
+	int commit;		/* the move that is being made is the end of a drag (see game_changed_state) */
 };
+
+/* the pose is all zero: the picture is the one of the state */
+static int pose_is_zero(const game_ui *ui)
+{
+	int k;
+
+	for(k = 0; k < P_N; k++)
+		if(ui->pose[k] != 0) return 0;
+	return 1;
+}
+
+static void pose_clear(game_ui *ui)
+{
+	int k;
+
+	for(k = 0; k < P_N; k++)
+		ui->pose[k] = 0;
+	ui->settling = 0;
+}
 
 struct game_params {
     int xx, yy, zz;	/* Dimensions of maze */
@@ -669,11 +721,12 @@ static char *game_text_format(const game_state *state)
 static game_ui *new_ui(const game_state *state)
 {
    game_ui *ui = snew(game_ui);
+   memset(ui, 0, sizeof *ui);
    ui->view3d = 0;		/* the classic drawing is what the game always had */
    ui->panel = PANEL_AUTO;
    ui->drag = DRAG_WALK;
    ui->dragdir = DRAGDIR_FINGER;
-   ui->down = 0;
+   ui->anim = ANIM_ALL;
    return ui;
 }
 
@@ -687,7 +740,7 @@ static void free_ui(game_ui *ui)
  * would see - the same maze, the same moves, the same state, only the picture
  * is made in a different way (maze3dr.c).
  */
-enum { PREF_VIEW, PREF_PANEL, PREF_DRAG, PREF_DRAGDIR, N_PREF_ITEMS };
+enum { PREF_VIEW, PREF_PANEL, PREF_DRAG, PREF_DRAGDIR, PREF_ANIM, N_PREF_ITEMS };
 
 static config_item *get_prefs(game_ui *ui)
 {
@@ -721,6 +774,13 @@ static config_item *get_prefs(game_ui *ui)
 	ret[PREF_DRAGDIR].u.choices.choicekws = ":finger:picture";
 	ret[PREF_DRAGDIR].u.choices.selected = ui->dragdir;
 
+	ret[PREF_ANIM].name = "Animation (Real 3D)";
+	ret[PREF_ANIM].kw = "anim";
+	ret[PREF_ANIM].type = C_CHOICES;
+	ret[PREF_ANIM].u.choices.choicenames = ":Off:After a drag:All moves";
+	ret[PREF_ANIM].u.choices.choicekws = ":off:drag:all";
+	ret[PREF_ANIM].u.choices.selected = ui->anim;
+
 	ret[N_PREF_ITEMS].name = NULL;
 	ret[N_PREF_ITEMS].type = C_END;
 
@@ -735,7 +795,13 @@ static void set_prefs(game_ui *ui, const config_item *cfg)
 	ui->drag = cfg[PREF_DRAG].u.choices.selected;
 	if(ui->drag < DRAG_OFF || ui->drag > DRAG_WALK) ui->drag = DRAG_WALK;
 	ui->dragdir = cfg[PREF_DRAGDIR].u.choices.selected == 1 ? DRAGDIR_PICTURE : DRAGDIR_FINGER;
+	ui->anim = cfg[PREF_ANIM].u.choices.selected;
+	if(ui->anim < ANIM_OFF || ui->anim > ANIM_ALL) ui->anim = ANIM_ALL;
+	/* (a touch that was going on is over, and so is what the picture was doing) */
 	ui->down = 0;
+	ui->dmode = DM_NONE;
+	ui->commit = 0;
+	pose_clear(ui);
 }
 
 static char *encode_ui(const game_ui *ui)
@@ -788,10 +854,264 @@ static void sync_maze(const game_state *state)
 			state->moves, state->rotations);
 }
 
+/* ----------------------------------------------------------------------
+ * The pose: where the eye is, from the state that is shown (Real 3D view).
+ *
+ * It is made by a drag (interpret_move) and ends when the picture has settled
+ * to the state (game_ui_timer, which the midend calls: puzzles.h, ui_timer).
+ * When the state changes under it - the move that a drag makes at its end, but
+ * also a tap, a key, undo - it is made into the pose from the new state that
+ * puts the eye where it was (pose_compose), so the picture never jumps; it
+ * only goes on from where it is.  That is exact because the picture of a pose
+ * is a function of the turn of the eye and not of the angles that make it
+ * (maze3dr.c: m3dr_cam_look).
+ */
+
+/* the compass, N S W E U D: how a step in each direction changes the room (m3d_move does the same) */
+static const int cdx[6] = { 1, -1, 0, 0, 0, 0 };
+static const int cdy[6] = { 0, 0, 1, -1, 0, 0 };
+static const int cdz[6] = { 0, 0, 0, 0, 1, -1 };
+
+static const double QUARTER = 1.57079632679489661923;	/* a quarter of a turn, in radians */
+
+/* the time, in seconds (the tests have a clock of their own) */
+static double (*now_hook)(void);
+static double now_seconds(void)
+{
+	struct timespec ts;
+
+	if(now_hook) return now_hook();
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* the picture goes to the state that is shown, in a tenth of a second or so (more for a longer way), slowing down as it comes */
+static void settle_start(game_ui *ui)
+{
+	double mag = 0;
+	int k;
+
+	if(pose_is_zero(ui))
+	{
+		ui->settling = 0;
+		return;
+	}
+	for(k = 0; k < P_N; k++)
+	{
+		ui->from[k] = ui->pose[k];
+		mag += fabs(ui->pose[k]);
+	}
+	ui->st = 0;
+	ui->sdur = SETTLE_MIN + SETTLE_PER * mag;
+	if(ui->sdur > SETTLE_MAX) ui->sdur = SETTLE_MAX;
+	ui->settling = 1;
+}
+
+/* the picture settles to the state (see ui_timer in puzzles.h): with dt 0 it says whether it is at it, otherwise it goes on by dt seconds */
+static bool game_ui_timer(game_ui *ui, float dt)
+{
+	int k;
+	double f;
+
+	if(dt <= 0) return ui->settling != 0;
+	if(!ui->settling) return false;
+	ui->st += dt;
+	if(ui->st >= ui->sdur)
+	{
+		pose_clear(ui);
+		return true;		/* (the last picture is the one of the state) */
+	}
+	f = 1 - ui->st / ui->sdur;
+	f *= f;
+	for(k = 0; k < P_N; k++)
+		ui->pose[k] = ui->from[k] * f;
+	return true;
+}
+
+/*
+ * How far one can walk from here, in rooms: forward (nf) and back (nb), through open sides only (and, if
+ * stop_at_target, no farther than the target).  It is the number of steps that the game would make.
+ */
+static void walk_limits(const game_state *st, int stop_at_target, int *nf, int *nb)
+{
+	int fc = (st->dir & 0xf0) >> 4, back, c, x, y, z, n, r;
+
+	*nf = *nb = 0;
+	if(fc < 0 || fc > 5) return;
+	for(back = 0; back < 2; back++)
+	{
+		c = back ? (fc ^ 1) : fc;
+		x = st->x; y = st->y; z = st->z;
+		n = 0;
+		while(m3d_can_step(st->maze, x, y, z, st->dir, back))
+		{
+			x += cdx[c]; y += cdy[c]; z += cdz[c];
+			r = m3d_room(st->maze, x, y, z);
+			if(r < 0 || (r & MAZE_ROOM_UNBUILT)) break;
+			n++;
+			if(stop_at_target && (r & MAZE_ROOM_TARGET)) break;
+		}
+		if(back) *nb = n; else *nf = n;
+	}
+}
+
+/* what the eye of a state is on the compass: the directions of its right, up and forward */
+static void state_frame(const game_state *s, int c[3])
+{
+	MAZEVIEW v;
+
+	sync_maze(s);
+	m3d_view(s->maze, &v);
+	c[0] = v.compass[MAZE_D_R];
+	c[1] = v.compass[MAZE_D_U];
+	c[2] = v.compass[MAZE_D_F];
+}
+
+/* the dot product of the unit vectors of two compass directions (N S, W E and U D are opposites) */
+static int comp_dot(int a, int b)
+{
+	if(a < 0 || a > 5 || b < 0 || b > 5 || (a >> 1) != (b >> 1)) return 0;
+	return a == b ? 1 : -1;
+}
+
+/*
+ * The axes of the eye (ax[0] right, ax[1] up, ax[2] forward, each in the space of the state: x right, y up, z
+ * forward) for a pose of turns: the turn to the right is done first, then up about the new right, then the roll
+ * about the new forward (as the moves of the game are; maze3dr.c m3dr_cam_look has the same).
+ */
+static void pose_axes(double yaw, double pitch, double roll, double ax[3][3])
+{
+	double a = yaw * QUARTER, b = pitch * QUARTER, c = roll * QUARTER;
+	double cy = cos(a), sy = sin(a), cp = cos(b), sp = sin(b), cr = cos(c), sr = sin(c);
+	double r1[3], u1[3], f1[3];
+	int i;
+
+	r1[0] = cy;       r1[1] = 0;  r1[2] = -sy;
+	u1[0] = -sp * sy; u1[1] = cp; u1[2] = -sp * cy;
+	f1[0] = cp * sy;  f1[1] = sp; f1[2] = cp * cy;
+	for(i = 0; i < 3; i++)
+	{
+		ax[0][i] = cr * r1[i] - sr * u1[i];
+		ax[1][i] = cr * u1[i] + sr * r1[i];
+		ax[2][i] = f1[i];
+	}
+}
+
+/* a number of quarters into [-2, 2) */
+static double wrap2(double q)
+{
+	q = fmod(q + 2, 4);
+	if(q < 0) q += 4;
+	return q - 2;
+}
+
+/* the roll (in quarters) that makes the axes, if the turn and the pitch (radians) are as they are */
+static double roll_of(const double ax[3][3], double yaw, double pitch)
+{
+	double cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch);
+	double r1[3], u1[3], x = 0, y = 0;
+	int i;
+
+	r1[0] = cy;       r1[1] = 0;  r1[2] = -sy;
+	u1[0] = -sp * sy; u1[1] = cp; u1[2] = -sp * cy;
+	for(i = 0; i < 3; i++)
+	{
+		x += ax[1][i] * r1[i];
+		y += ax[1][i] * u1[i];
+	}
+	return atan2(x, y) / QUARTER;
+}
+
+/*
+ * The pose (yaw, pitch, roll in quarters of a turn) that gives the axes.  There are two sets of angles for every turn
+ * (the second is half a turn more of yaw, the pitch the other way round, half a turn more of roll): the one that
+ * is nearer to none is taken.
+ */
+static void axes_pose(const double ax[3][3], double out[3])
+{
+	double sp = ax[2][1], pitch, yaw, a[3], b[3];
+	int k;
+
+	if(sp > 1) sp = 1;
+	if(sp < -1) sp = -1;
+	pitch = asin(sp);
+	yaw = cos(pitch) > 1e-9 ? atan2(ax[2][0], ax[2][2]) : 0;
+	a[0] = wrap2(yaw / QUARTER);
+	a[1] = wrap2(pitch / QUARTER);
+	a[2] = wrap2(roll_of(ax, yaw, pitch));
+	/* the other set of angles */
+	yaw += 2 * QUARTER;
+	pitch = 2 * QUARTER - pitch;
+	b[0] = wrap2(yaw / QUARTER);
+	b[1] = wrap2(pitch / QUARTER);
+	b[2] = wrap2(roll_of(ax, yaw, pitch));
+	if(fabs(b[0]) + fabs(b[1]) + fabs(b[2]) < fabs(a[0]) + fabs(a[1]) + fabs(a[2]))
+		for(k = 0; k < 3; k++) a[k] = b[k];
+	for(k = 0; k < 3; k++) out[k] = a[k];
+}
+
+/*
+ * The pose that was for the state that was shown, as it is for the one that is shown now.  The move between them
+ * is read from the two states: the turn that takes the eye of the first to the eye of the second, and how many rooms
+ * forward of the first the second is.  A turn: the turn of the pose seen from the new eye (the walk is let go); a walk:
+ * the room is that many on (the turn is let go); neither (a mark, Solve): nothing changes.  Returns 1 if the pose is
+ * changed and is to settle, 0 if it is as it was, -1 if there is no way to keep it (the states are not a move apart).
+ */
+static int pose_compose(game_ui *ui, const game_state *olds, const game_state *news)
+{
+	int co[3], cn[3], m[3][3], i, j, k, rot = 0, n, f, dx, dy, dz;
+	double ax[3][3], na[3][3], out[3];
+
+	if(!olds || !news) return -1;
+	state_frame(olds, co);
+	state_frame(news, cn);
+	for(i = 0; i < 3; i++)
+		for(j = 0; j < 3; j++)
+		{
+			m[i][j] = comp_dot(cn[j], co[i]);	/* the new axis j along the old axis i */
+			if(m[i][j] != (i == j ? 1 : 0)) rot = 1;
+		}
+	f = co[2];
+	if(f < 0 || f > 5) return -1;
+	dx = news->x - olds->x;
+	dy = news->y - olds->y;
+	dz = news->z - olds->z;
+	n = dx * cdx[f] + dy * cdy[f] + dz * cdz[f];
+	if(dx != n * cdx[f] || dy != n * cdy[f] || dz != n * cdz[f]) return -1;
+	if(rot && n) return -1;
+	if(rot)
+	{
+		pose_axes(ui->pose[P_YAW], ui->pose[P_PITCH], ui->pose[P_ROLL], ax);
+		for(k = 0; k < 3; k++)
+			for(j = 0; j < 3; j++)
+			{
+				na[k][j] = 0;
+				for(i = 0; i < 3; i++)
+					na[k][j] += m[i][j] * ax[k][i];		/* the axis, in the space of the new state */
+			}
+		axes_pose(na, out);
+		ui->pose[P_YAW] = out[0];
+		ui->pose[P_PITCH] = out[1];
+		ui->pose[P_ROLL] = out[2];
+		ui->pose[P_WALK] = 0;
+		return 1;
+	}
+	if(n)
+	{
+		ui->pose[P_YAW] = ui->pose[P_PITCH] = ui->pose[P_ROLL] = 0;
+		ui->pose[P_WALK] -= n;
+		return 1;
+	}
+	return 0;
+}
+
 /*
  * The shared maze is taken to the position of the state that is shown.  (The
  * return value is for "this move completed the game", which is getting to the
- * target.)  The ui can be NULL here.
+ * target.)  The ui can be NULL here.  A touch that was going on is over (the move
+ * of a drag is made when the finger is lifted; for any other move the finger is
+ * not wanted), and the picture goes on from where it was, as the Animation
+ * preference says: the pose is kept after the end of a drag, or after every move.
  */
 static bool game_changed_state(game_ui *ui, const game_state *oldstate,
                                const game_state *newstate)
@@ -801,6 +1121,20 @@ static bool game_changed_state(game_ui *ui, const game_state *oldstate,
 	 *
 	 * I think restarts are doing by running new_game again
 	 */
+	if(ui)
+	{
+		int commit = ui->commit, r = -1;
+
+		ui->commit = 0;
+		ui->down = 0;
+		ui->dmode = DM_NONE;
+		if(ui->view3d && ui->anim != ANIM_OFF && (ui->anim == ANIM_ALL || commit))
+			r = pose_compose(ui, oldstate, newstate);
+		if(r < 0)
+			pose_clear(ui);
+		else if(r > 0 || (!ui->settling && !pose_is_zero(ui)))
+			settle_start(ui);	/* (a pose that is left as it is and was not settling is one that a finger was making) */
+	}
 	sync_maze(newstate);
 	return newstate->target == 1 && oldstate && oldstate->target != 1;
 }
@@ -833,49 +1167,162 @@ static int drag_on(const game_ui *ui)
 	return ui && ui->view3d && ui->drag != DRAG_OFF;
 }
 
-/*
- * The move that the finger at (x, y) makes of the drag that is going on (-1: none yet).  Sideways it turns left or
- * right; up and down it walks forward or back, or - if the drag came down at the top or the bottom of the picture,
- * or Drag is Look - turns up or down.  What is neither clearly sideways nor clearly up or down (the diagonals) waits
- * for the finger to go on.  A step is made when the finger has gone far enough from where the last step was made (or
- * the drag began), and the next one is measured from where the finger is then: a fast drag does not make steps for
- * the way that it has gone further than one, and a finger that stops makes no more.
- */
-static int drag_move(game_ui *ui, int x, int y)
+/* w, but if it is past the last room that there is a way to (nf forward, nb back) only a little way past it */
+static double rubber(double w, int nf, int nb)
 {
-	int dx = x - ui->ax, dy = y - ui->ay, adx = abs(dx), ady = abs(dy);
-	bool finger = (ui->dragdir == DRAGDIR_FINGER);
-	int walk, mv;
+	if(w > nf) return nf + BUMP * tanh((w - nf) / BUMP);
+	if(w < -nb) return -nb - BUMP * tanh((-nb - w) / BUMP);
+	return w;
+}
 
-	if(adx > 0 && adx * 10 >= ady * 13)
+static void drag_cancel(game_ui *ui)
+{
+	ui->down = 0;
+	ui->dmode = DM_NONE;
+}
+
+/* the picture goes back to the state (at once if Animation is Off) */
+static void pose_return(game_ui *ui)
+{
+	if(ui->anim == ANIM_OFF)
+		pose_clear(ui);
+	else
+		settle_start(ui);
+}
+
+/*
+ * The finger is at (x, y): the pose is where that puts the eye, measured from where the drag was decided (so that
+ * the picture does not jump by the slop of the touch), the speed of the pose is kept (for the flick of the end of
+ * the drag), and what the touch has become is decided when it has gone past the slop.  What is returned is what
+ * interpret_move returns: the picture is to be drawn again, or nothing is.
+ */
+static char *drag_update(const game_state *state, game_ui *ui, int x, int y)
+{
+	double t = now_seconds(), np[P_N], sgn = ui->dragdir == DRAGDIR_FINGER ? 1.0 : -1.0, dt;
+	int k;
+
+	if(ui->dmode == DM_NONE)
 	{
-		/* sideways: left and right */
-		if(adx < DRAG_TURN_STEP) return -1;
-		mv = ((dx > 0) == finger) ? MAZE_RIGHT : MAZE_LEFT;
-	}
-	else if(ady > 0 && ady * 10 >= adx * 13)
-	{
-		/* up and down */
-		walk = (ui->drag == DRAG_WALK && !ui->pitchzone);
-		if(ady < (walk ? DRAG_WALK_STEP : DRAG_TURN_STEP)) return -1;
-		if(walk)
-			mv = ((dy < 0) == finger) ? MAZE_FORWARD : MAZE_BACK;
+		int adx = abs(x - ui->sx), ady = abs(y - ui->sy);
+
+		if(adx < DRAG_TAP_SLOP && ady < DRAG_TAP_SLOP) return MOVE_NO_EFFECT;
+		/* (a drag that is mostly up and down walks, the others look; at the top and the bottom they all look) */
+		ui->dmode = (ui->drag == DRAG_WALK && !ui->pitchzone && ady * 10 >= adx * DRAG_VERTICAL) ? DM_WALK : DM_LOOK;
+		ui->lx = x;
+		ui->ly = y;
+		/* the finger has the picture now, and where it is is where the drag goes on from (one kind of pose only) */
+		ui->settling = 0;
+		if(ui->dmode == DM_WALK)
+			ui->pose[P_YAW] = ui->pose[P_PITCH] = ui->pose[P_ROLL] = 0;
 		else
-			mv = ((dy < 0) == finger) ? MAZE_UP : MAZE_DOWN;
+			ui->pose[P_WALK] = 0;
+		for(k = 0; k < P_N; k++)
+			ui->bpose[k] = ui->rpose[k] = ui->pose[k];
+		for(k = 0; k < P_N; k++)
+			ui->vel[k] = 0;
+		ui->rt = t;
+		walk_limits(state, 1, &ui->nf, &ui->nb);
+		return MOVE_UI_UPDATE;
+	}
+
+	for(k = 0; k < P_N; k++)
+		np[k] = ui->bpose[k];
+	if(ui->dmode == DM_LOOK)
+	{
+		np[P_YAW] += sgn * (x - ui->lx) / DRAG_TURN_UNITS;
+		np[P_PITCH] -= sgn * (y - ui->ly) / DRAG_TURN_UNITS;
 	}
 	else
-		return -1;
-	ui->ax = x;
-	ui->ay = y;
-	ui->steps++;
-	return mv;
+		np[P_WALK] = rubber(np[P_WALK] - sgn * (y - ui->ly) / DRAG_WALK_UNITS, ui->nf, ui->nb);
+
+	/* the speed: over at least a sixtieth of a second, or the events that come close together say nothing about it */
+	dt = t - ui->rt;
+	if(dt >= 0.016)
+	{
+		for(k = 0; k < P_N; k++)
+		{
+			ui->vel[k] = 0.6 * (np[k] - ui->rpose[k]) / dt + 0.4 * ui->vel[k];
+			ui->rpose[k] = np[k];
+		}
+		ui->rt = t;
+	}
+	for(k = 0; k < P_N; k++)
+		ui->pose[k] = np[k];
+	return MOVE_UI_UPDATE;
+}
+
+/* the whole number of quarter turns or rooms that is nearest */
+static int nearest(double v)
+{
+	return (int)floor(v + 0.5);
+}
+
+/*
+ * The finger has been lifted at (x, y).  The state of the game goes to the nearest whole quarters of a turn or rooms,
+ * as the moves that make it: the turn to the right (the whole turn if it is that, or to the left) and then the one
+ * up (or down), or the steps forward or back (no more than there is a way to, and not past the target).  A flick
+ * takes the one that it was going to.  A finger that is back where it came down (which is also where a pinch, in
+ * the front end, takes it) does nothing.  If there is no move the picture settles back.
+ */
+static char *drag_end(const game_state *state, game_ui *ui, int x, int y)
+{
+	double pp[P_N];
+	int k, ky = 0, kp = 0, n = 0, len = 0;
+	int cancel = abs(x - ui->sx) <= 1 && abs(y - ui->sy) <= 1;
+	char *ret;
+
+	ui->down = 0;
+	if(ui->dmode == DM_NONE) return MOVE_NO_EFFECT;
+	for(k = 0; k < P_N; k++)
+	{
+		double fl = ui->vel[k] * FLING_TIME;
+
+		if(fl > FLING_MAX) fl = FLING_MAX;
+		if(fl < -FLING_MAX) fl = -FLING_MAX;
+		if(cancel || now_seconds() - ui->et > FLING_AGE) fl = 0;	/* (a finger that has rested does not flick) */
+		pp[k] = ui->pose[k] + fl;
+	}
+	if(!cancel)
+	{
+		if(ui->dmode == DM_LOOK)
+		{
+			ky = ((nearest(pp[P_YAW]) % 4) + 4) % 4;
+			kp = ((nearest(pp[P_PITCH]) % 4) + 4) % 4;
+		}
+		else
+		{
+			n = nearest(pp[P_WALK]);
+			if(n > ui->nf) n = ui->nf;
+			if(n < -ui->nb) n = -ui->nb;
+		}
+	}
+	ui->dmode = DM_NONE;
+
+	ret = snewn(abs(n) + 4, char);
+	if(ky == 1) ret[len++] = 'A' + MAZE_RIGHT;
+	if(ky == 2) ret[len++] = 'A' + MAZE_TURN;
+	if(ky == 3) ret[len++] = 'A' + MAZE_LEFT;
+	if(kp == 1 || kp == 2) ret[len++] = 'A' + MAZE_UP;
+	if(kp == 2) ret[len++] = 'A' + MAZE_UP;
+	if(kp == 3) ret[len++] = 'A' + MAZE_DOWN;
+	for(k = 0; k < abs(n); k++)
+		ret[len++] = 'A' + (n > 0 ? MAZE_FORWARD : MAZE_BACK);
+	ret[len] = 0;
+	if(!len)
+	{
+		sfree(ret);
+		pose_return(ui);		/* (the picture goes back) */
+		return MOVE_UI_UPDATE;
+	}
+	ui->commit = 1;
+	return ret;
 }
 
 static char *interpret_move(const game_state *state, game_ui *ui, const game_drawstate *ds,
 			    int x, int y, int button)
 {
 	char move[2];
-	int mv = -1;
+	int mv = -1, stale = 0;
 
 	/*
 	 * The tilesize is the entire screen
@@ -895,36 +1342,51 @@ static char *interpret_move(const game_state *state, game_ui *ui, const game_dra
 
 	switch(button & ~MOD_MASK) {
 	case LEFT_BUTTON:	/* Left button - but WHERE */
-		if(ui) ui->down = 0;
+		if(ui && ui->down && ui->dmode != DM_NONE)
+		{
+			/* a drag that was not ended (the front end lost its release): it ends where it is, with no move */
+			drag_cancel(ui);
+			pose_return(ui);
+			stale = 1;
+		}
+		else if(ui)
+			drag_cancel(ui);
 		if(drag_on(ui) && 0 <= x && x < 450 && 0 <= y && y < 450)
 		{
 			/* a finger is down on the picture: what it does is known when it is up (a tap) or has gone far enough */
 			ui->down = 1;
-			ui->sx = ui->ax = x;
-			ui->sy = ui->ay = y;
+			ui->dragged = 0;
+			ui->dmode = DM_NONE;
+			ui->sx = ui->lx = x;
+			ui->sy = ui->ly = y;
 			ui->pitchzone = (y < DRAG_EDGE || y >= 450 - DRAG_EDGE);
-			ui->moved = 0;
-			ui->steps = 0;
-			return MOVE_NO_EFFECT;
+			ui->ex = x;
+			ui->ey = y;
+			ui->et = now_seconds();
+			return stale ? MOVE_UI_UPDATE : MOVE_NO_EFFECT;
 		}
 		mv = zone_move(x, y);
 		break;
 	case LEFT_DRAG:
 		if(!ui || !ui->down) return MOVE_UNUSED;
-		if(abs(x - ui->sx) >= DRAG_TAP_SLOP || abs(y - ui->sy) >= DRAG_TAP_SLOP) ui->moved = 1;
-		mv = drag_move(ui, x, y);
-		if(mv < 0) return MOVE_NO_EFFECT;
-		break;
+		ui->dragged = 1;
+		ui->ex = x;
+		ui->ey = y;
+		ui->et = now_seconds();
+		return drag_update(state, ui, x, y);
 	case LEFT_RELEASE:
 		if(!ui || !ui->down) return MOVE_UNUSED;
-		ui->down = 0;
-		if(abs(x - ui->sx) >= DRAG_TAP_SLOP || abs(y - ui->sy) >= DRAG_TAP_SLOP) ui->moved = 1;
-		if(!ui->moved && ui->steps == 0)
+		if(ui->dmode == DM_NONE && abs(x - ui->sx) < DRAG_TAP_SLOP && abs(y - ui->sy) < DRAG_TAP_SLOP)
+		{
+			ui->down = 0;
+			/* (a finger that has gone about and is lifted where it came down - or has been taken back there - is no tap) */
+			if(ui->dragged && abs(x - ui->sx) <= 1 && abs(y - ui->sy) <= 1) return MOVE_NO_EFFECT;
 			mv = zone_move(ui->sx, ui->sy);		/* a tap */
-		else
-			mv = drag_move(ui, x, y);		/* (the last step, if the finger went on) */
-		if(mv < 0) return MOVE_NO_EFFECT;
-		break;
+			break;
+		}
+		if(x != ui->ex || y != ui->ey)
+			drag_update(state, ui, x, y);		/* (the last place, if the finger went on) */
+		return drag_end(state, ui, x, y);
 	case RIGHT_BUTTON:
 	case 'M':
 	case 'm':
@@ -1004,14 +1466,18 @@ static game_state *execute_move(const game_state *state, const char *move)
 	 * I will execute the move here, even though I zap to it in changed_state
 	 * It is a bit inneficient but I do not see how else I can easily
 	 * do this
+	 *
+	 * A move is one letter, or - from a drag of a finger over the picture - the letters of the moves that it is
+	 * made of (the turns, or the steps); they all have to be possible, or it is no move at all.
 	 */
 	int mv;
 	game_state *ret;
 	int x, y, z, d, m, t;
 	long moves, rots;
 	long mode;
+	const char *p;
 
-	if(!move[0] || move[1]) return NULL;
+	if(!move[0]) return NULL;
 
 	/* FIX: see sync_maze() - the maze may not be where this state is */
 	sync_maze(state);
@@ -1022,34 +1488,46 @@ static game_state *execute_move(const game_state *state, const char *move)
 
 	if(*move == '=')
 	{
+		if(move[1]) return NULL;
 		mode = m3d_getmode(state->maze);
 		m3d_setmode(state->maze, (mode & 4) ? mode & ~4 : mode | 4);
 	}
 	else
 	{
-		mv = *move - 'A';
+		for(p = move; *p; p++)
+		{
+			mv = *p - 'A';
 
-		switch(mv) {
-		case MAZE_FORWARD:
-		case MAZE_BACK:
-			/* FIX: a step into a wall used to give a state that was the same as the one before */
-			if(!m3d_can_step(state->maze, state->x, state->y, state->z, state->dir, mv == MAZE_BACK))
+			switch(mv) {
+			case MAZE_FORWARD:
+			case MAZE_BACK:
+				/* FIX: a step into a wall used to give a state that was the same as the one before */
+				m3d_getpos(state->maze, &x, &y, &z, &d, &m, &t, &moves, &rots);
+				if(!m3d_can_step(state->maze, x, y, z, d, mv == MAZE_BACK))
+				{
+					sync_maze(state);
+					return NULL;
+				}
+				/* fall through */
+			case MAZE_TURN:
+			case MAZE_LEFT:
+			case MAZE_RIGHT:
+			case MAZE_UP:
+			case MAZE_DOWN:
+			case MAZE_MARK:
+			case MAZE_CLOCK:
+			case MAZE_ANTICLOCK:
+				if(m3d_move(state->maze, mv))
+				{
+					sync_maze(state);
+					return NULL;
+				}
+				break;
+			default:
+				/* FIX: anything else (and the click outside the picture) was taken as a valid move */
+				sync_maze(state);
 				return NULL;
-			/* fall through */
-		case MAZE_TURN:
-		case MAZE_LEFT:
-		case MAZE_RIGHT:
-		case MAZE_UP:
-		case MAZE_DOWN:
-		case MAZE_MARK:
-		case MAZE_CLOCK:
-		case MAZE_ANTICLOCK:
-			if(m3d_move(state->maze, mv))
-				return NULL;
-			break;
-		default:
-			/* FIX: anything else (and the click outside the picture) was taken as a valid move */
-			return NULL;
+			}
 		}
 	}
 
@@ -1326,8 +1804,41 @@ static void sink3d_line(void *ctx, double x1, double y1, double x2, double y2,
 	draw_thick_line(s->dr, (float)th, (float)x1, (float)y1, (float)x2, (float)y2, colour);
 }
 
+/*
+ * The eye for the picture of the pose of the ui (the standard eye if there is none), and the room that the picture is
+ * of: the room of the state (view is its view) or, for a walk, the one that the eye is in front of (shifted).  A walk
+ * is not let past the last room that there is a way to - forward by BUMP of a room more, which shows the wall coming
+ * nearer, but not back, where the picture would not be filled by the room any more.
+ */
+static void pose_camera(const game_state *state, const game_ui *ui, const MAZEVIEW *view,
+			MAZEVIEW *shifted, m3dr_cam *cam)
+{
+	*shifted = *view;
+	if(ui && ui->view3d && ui->pose[P_WALK] != 0)
+	{
+		int nf, nb, k, c = view->compass[MAZE_D_F];
+		double w = ui->pose[P_WALK];
+
+		walk_limits(state, 0, &nf, &nb);
+		if(w > nf + BUMP) w = nf + BUMP;
+		if(w < -nb) w = -nb;
+		k = (int)floor(w);
+		if(c >= 0 && c <= 5)
+		{
+			shifted->x += k * cdx[c];
+			shifted->y += k * cdy[c];
+			shifted->z += k * cdz[c];
+		}
+		m3dr_cam_walk(cam, w - k);
+	}
+	else if(ui && ui->view3d && (ui->pose[P_YAW] != 0 || ui->pose[P_PITCH] != 0 || ui->pose[P_ROLL] != 0))
+		m3dr_cam_look(cam, ui->pose[P_YAW] * QUARTER, ui->pose[P_PITCH] * QUARTER, ui->pose[P_ROLL] * QUARTER);
+	else
+		m3dr_cam_standard(cam);
+}
+
 static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state,
-			const MAZEVIEW *view, double sz, int thread_on)
+			const MAZEVIEW *view, const m3dr_cam *cam, double sz, int thread_on)
 {
 	struct sink3d s;
 	m3dr_sink sink;
@@ -1341,7 +1852,7 @@ static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state
 
 	/* (the picture is square, and the outline of a polygon must not go over the edge of it) */
 	clip(dr, 0, 0, scale(450), scale(450));
-	m3dr_draw(ds->r3d, state->maze, view, thread_on, COL_3D, &sink, &info);
+	m3dr_draw_cam(ds->r3d, state->maze, view, cam, thread_on, COL_3D, &sink, &info);
 	unclip(dr);
 
 	/* where the ball of the target is, for the flash when it is reached */
@@ -1393,8 +1904,8 @@ static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int t
 	"Right click to mark."};
    /* (with dragging in the Real 3D view) */
    static const char *const inst_look[] = {
-	"Drag to turn and",
-	"look around.",
+	"Drag to look",
+	"around, any way.",
 	"Click on centre to",
 	"move forward.",
 	"Corners to spin",
@@ -1402,7 +1913,7 @@ static void draw_info_beside(drawing *dr, double sz, const MAZEVIEW *view, int t
 	"Long press to mark."};
    static const char *const inst_walk[] = {
 	"Drag sideways to",
-	"turn the view.",
+	"look around.",
 	"Drag up/down: walk;",
 	"at top/bottom: look.",
 	"Corners to spin",
@@ -1514,14 +2025,14 @@ static void draw_info_below(drawing *dr, double sz, const MAZEVIEW *view, int th
     if(dragging == DRAG_WALK)
     {
 	/* what to do with a finger in the Real 3D view (in as many lines as the strip has room for) */
-	static const char *const l[] = { "Drag: sideways = turn, up/down = walk.", "Drag at the top or bottom edge = look up/down.", "Tap the corners: roll. Long press: mark." };
+	static const char *const l[] = { "Drag: sideways = look around, up/down = walk.", "Drag from the top or bottom edge = look up/down.", "Tap the corners: roll. Long press: mark." };
 	int t;
 	for(t = 0; t < 3; t++)
 	    draw_text(dr, scale(171), scale(524 + 14 * t), FONT_VARIABLE, fit_size(sz, (int)strlen(l[t]), 11, 326), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, l[t]);
     }
     else if(dragging == DRAG_LOOK)
     {
-	static const char *const l[] = { "Drag: turn and look around.", "Tap the middle: forward. Corners: roll.", "Long press: mark." };
+	static const char *const l[] = { "Drag: look around, any way you like.", "Tap the middle: forward. Corners: roll.", "Long press: mark." };
 	int t;
 	for(t = 0; t < 3; t++)
 	    draw_text(dr, scale(171), scale(524 + 14 * t), FONT_VARIABLE, fit_size(sz, (int)strlen(l[t]), 11, 326), ALIGN_HCENTRE | ALIGN_VNORMAL, COL_LINE, l[t]);
@@ -1573,13 +2084,15 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 
 
     int layout, lw, lh;		/* where the information is, and the size of the whole drawing */
+    int posed = ui && ui->view3d && !pose_is_zero(ui);	/* the eye is not where the state has it (a drag, or the picture settling) */
 
     sync_maze(state);		/* FIX: see sync_maze() */
     m3d_view(state->maze, &view);
    if(sz == 0) sz = 450;
 
 
-    if(animtime != 0)
+    /* the flash of the target (a ball that grows and shrinks over what is there) */
+    if(animtime != 0 && !posed)
     {
     	if(ds->targrad)
 	{
@@ -1617,7 +2130,17 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
      */
     if(ui && ui->view3d)
     {
-	draw_view3d(dr, ds, state, &view, sz, thread > -1);
+	MAZEVIEW shifted;
+	m3dr_cam cam;
+
+	pose_camera(state, ui, &view, &shifted, &cam);
+	draw_view3d(dr, ds, state, &shifted, &cam, sz, thread > -1);
+	if(animtime != 0 && ds->targrad)
+	{
+		/* (the picture is drawn again for the pose, and the flash goes over it) */
+		int frame = (int)(animtime / ANIM_TIME);
+		draw_circle(dr, scale(ds->targx), scale(ds->targy), scale(225 - ds->targrad), (frame % 2) ? COL_WHITE : COL_TARGET, COL_LINE);
+	}
 	draw_separator(dr, sz, layout);
 	draw_update(dr, 0, 0, scale(lw), scale(lh));
 	return;
@@ -2118,4 +2641,5 @@ const struct game thegame = {
     false, game_timing_state,
     REQUIRE_RBUTTON,	       /* flags */
     hint_game,
+    game_ui_timer,
 };
