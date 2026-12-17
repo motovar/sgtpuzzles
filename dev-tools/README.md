@@ -68,7 +68,10 @@ with Pillow for the icons).
     and the wall that it meets first - its room and its side - must be the one polygon that covers the point (and no
     point may be left to the fog); `m3dview frames` checks the table of the 24 orientations of the original against turns
     done with vectors (and that right = forward x up); `m3dview quarter` checks that the eye turned by whole quarters is the
-    eye of the state that the moves of the game lead to (3000 eyes, same picture); `m3dview camray [seeds]` is `ray` for pictures from
+    eye of the state that the moves of the game lead to (3000 eyes, same picture); `m3dview edges` checks the lines of 7200 pictures (every
+    line is a thin dark edge of the palette or a line of a marked room, no light one, the edges of the palette are dark) and that every
+    wall and every opening of the room one is in has its four edges, cut to the picture (it fails on a picture with light rims round the
+    openings, and on one with no lines round them); `m3dview camray [seeds]` is `ray` for pictures from
     other eyes (looking about at any angle, walking on up to a room, as the drag of a finger gives them: `m3dr_draw_cam`; 5183 pictures,
     42 million points: covered once, by the right wall, the first room there, none left to the fog); `m3dview cam <dir> ...` writes such
     pictures to look at (poses `y30p10`, `w0.4`, ...); `m3dview perf` finds the worst places in 8 mazes and times them

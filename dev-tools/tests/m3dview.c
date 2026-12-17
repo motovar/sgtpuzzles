@@ -10,6 +10,9 @@
  *                             that are cast from that eye
  *   m3dview quarter           the eye turned by whole quarters of a turn is the eye of the state that the moves of the game lead to, and
  *                             gives the same picture
+ *   m3dview edges             the lines of a picture: a thin (1 unit) dark line round every wall and every opening, in the shades of the
+ *                             edges (black, fading into the fog; there is no light line), and the thick ones of the marks; the lines that
+ *                             the sides of the room one is in have to be there, as the geometry has them (clipped to the picture)
  *   m3dview frames            the table of the turns of the original (mve) against turns done with vectors: every
  *                             one of the 24 ways to hold the head, every turn, has to give the head the way a
  *                             rigid turn gives it, and the sides of the picture have to be a right handed frame
@@ -911,6 +914,99 @@ static void do_cam(int argc, char **argv)
     m3d_free(maze);
 }
 
+/*
+ * The lines of a picture.  Every one is either a line of a marked room (PAL_MARK) or a thin dark edge (width 1, PAL_EDGES + the shade): a
+ * light line (there were light edges round the openings once) is a fault, and so is a palette whose edges are not dark.  The room one is in
+ * is checked line by line: round each of its sides that the eye sees the inside of, wall or opening, that has an area of 8 or more, the four
+ * edges of it - cut to the picture - have to be there.
+ */
+static void do_edges(void)
+{
+    static const int sides[5] = { MAZE_D_F, MAZE_D_L, MAZE_D_R, MAZE_D_U, MAZE_D_D };
+    static const double corners[8] = { 0, 0, PIC, 0, PIC, PIC, 0, PIC };
+    M3DR *r = m3dr_new();
+    int seed, pics = 0, lines = 0, edge_lines = 0, mark_lines = 0, sides_checked = 0, openings_checked = 0, marked_rooms = 0, l, k;
+
+    m3dr_palette(pal);
+    for (l = 0; l < M3DR_LEVELS; l++) {
+        const float *c = pal + 3 * (PAL_EDGES + l);
+        CHECK(c[0] <= 0.25f && c[1] <= 0.25f && c[2] <= 0.25f, "the edge shade %d is not dark: %.2f %.2f %.2f", l, c[0], c[1], c[2]);
+        for (k = 0; k < 3; k++) CHECK(c[k] >= 0 && c[k] <= 1, "edge shade %d: %f", l, c[k]);
+    }
+    for (seed = 1; seed <= 24; seed++) {
+        static const int sz[][3] = { { 4, 4, 4 }, { 6, 5, 4 }, { 3, 7, 5 }, { 8, 8, 3 } };
+        MAZE *maze = m3d_new(sz[seed % 4][0], sz[seed % 4][1], sz[seed % 4][2], MAZE_ANYWHERE, seed & 1, seed);
+        int ori[36], n, t;
+        if (!maze) continue;
+        n = orientations(ori);
+        /* some rooms are marked */
+        for (t = 0; t < maze->xx * maze->yy * maze->zz / 4; t++) {
+            int x, y, z, room;
+            do { x = rnd(maze->xx); y = rnd(maze->yy); z = rnd(maze->zz); room = m3d_room(maze, x, y, z); } while (room < 0 || (room & MAZE_ROOM_UNBUILT));
+            m3d_setpos(maze, x, y, z, ori[rnd(n)], 0, -1, -1);
+            m3d_move(maze, MAZE_MARK);
+        }
+        if (seed % 3 == 0) m3d_setmode(maze, 4);
+        for (t = 0; t < 300; t++) {
+            int x, y, z, room, rd;
+            MAZEVIEW view;
+            m3dr_info info;
+            m3dr_cam cam;
+            int i;
+            do { x = rnd(maze->xx); y = rnd(maze->yy); z = rnd(maze->zz); room = m3d_room(maze, x, y, z); } while (room < 0 || (room & MAZE_ROOM_UNBUILT));
+            m3d_setpos(maze, x, y, z, ori[rnd(n)], 0, -1, -1);
+            m3d_view(maze, &view);
+            clear_prims();
+            m3dr_draw(r, maze, &view, seed % 3 == 0 && !view.cell[0].target, 0, &rec_sink, &info);
+            pics++;
+            for (i = 0; i < nprims; i++) {
+                const struct prim *p = &prims[i];
+                if (!p->is_line) continue;
+                lines++;
+                if (p->colour == PAL_MARK) { mark_lines++; CHECK(p->width >= 1.5 && p->width <= 4.5, "a mark line %.2f wide", p->width); }
+                else {
+                    edge_lines++;
+                    CHECK(p->colour >= PAL_EDGES && p->colour < PAL_EDGES + M3DR_LEVELS, "a line of colour %d (edges %d..%d, marks %d)", p->colour, PAL_EDGES, PAL_EDGES + M3DR_LEVELS - 1, PAL_MARK);
+                    CHECK(p->width == 1.0, "an edge line %.2f wide", p->width);
+                }
+            }
+            /* the room one is in, line by line */
+            m3dr_cam_standard(&cam);
+            if (room & MAZE_ROOM_MARK) { marked_rooms++; continue; }
+            for (rd = 0; rd < 5; rd++) {
+                int side = sides[rd], c = view.compass[side], wall = (room >> c) & 1, e;
+                double quad[8], zf;
+                if (!sees_inside(&cam, 0, 0, 0, side) || !face_quad(&cam, 0, 0, 0, side, quad, &zf)) continue;
+                if (fabs(poly_area(quad, 4)) < 8) continue;
+                if (!wall) {
+                    int nr = m3d_room(maze, view.x + cdx[c], view.y + cdy[c], view.z + cdz[c]);
+                    if (nr < 0 || (nr & MAZE_ROOM_UNBUILT)) wall = 1;
+                    else if (nr & MAZE_ROOM_MARK) continue;		/* (the thick edge of the marks on its far side) */
+                }
+                sides_checked++;
+                if (!wall) openings_checked++;
+                for (e = 0; e < 4; e++) {
+                    double x1 = quad[2 * e], y1 = quad[2 * e + 1], x2 = quad[2 * ((e + 1) % 4)], y2 = quad[2 * ((e + 1) % 4) + 1];
+                    int found = 0;
+                    if (!clip_seg(corners, 4, &x1, &y1, &x2, &y2)) continue;
+                    for (i = 0; i < nprims && !found; i++) {
+                        const struct prim *p = &prims[i];
+                        if (!p->is_line || p->colour < PAL_EDGES || p->colour >= PAL_EDGES + M3DR_LEVELS) continue;
+                        if ((fabs(p->x1 - x1) < 1e-6 && fabs(p->y1 - y1) < 1e-6 && fabs(p->x2 - x2) < 1e-6 && fabs(p->y2 - y2) < 1e-6) ||
+                            (fabs(p->x1 - x2) < 1e-6 && fabs(p->y1 - y2) < 1e-6 && fabs(p->x2 - x1) < 1e-6 && fabs(p->y2 - y1) < 1e-6)) found = 1;
+                    }
+                    CHECK(found, "maze %d room %d,%d,%d side %d (%s): no edge line %d (%.2f,%.2f)-(%.2f,%.2f)", seed, view.x, view.y, view.z, side, wall ? "wall" : "opening", e, x1, y1, x2, y2);
+                }
+            }
+        }
+        m3d_free(maze);
+    }
+    printf("%d pictures, %d lines (%d dark edges, %d of marks), the room one is in: %d sides (%d of them openings) with the four edges each, %d marked rooms left out\n",
+           pics, lines, edge_lines, mark_lines, sides_checked, openings_checked, marked_rooms);
+    CHECK(openings_checked > 100 && edge_lines > 1000 && mark_lines > 100, "too little was seen to say anything");
+    m3dr_free(r);
+}
+
 static void do_perf(void)
 {
     static const int sizes[][3] = { { 20, 20, 20 }, { 60, 60, 60 }, { 200, 200, 4 }, { 100, 100, 100 } };
@@ -947,9 +1043,10 @@ static void do_perf(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { printf("usage: m3dview ray|camray|quarter|frames|png|cam|perf ...\n"); return 2; }
+    if (argc < 2) { printf("usage: m3dview ray|camray|quarter|edges|frames|png|cam|perf ...\n"); return 2; }
     if (!strcmp(argv[1], "ray")) do_ray(argc - 2, argv + 2);
     else if (!strcmp(argv[1], "frames")) do_frames();
+    else if (!strcmp(argv[1], "edges")) do_edges();
     else if (!strcmp(argv[1], "png")) do_png(argc - 2, argv + 2);
     else if (!strcmp(argv[1], "cam")) do_cam(argc - 2, argv + 2);
     else if (!strcmp(argv[1], "camray")) do_camray(argc - 2, argv + 2);
