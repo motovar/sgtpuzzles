@@ -58,17 +58,12 @@
 /*
  * An opening has to look like an opening, not like a window that is painted on
  * a wall (the rooms behind it have the same colours as the walls of the room one
- * is in, and from the side a corridor is easily taken for a wall).  So the edge
- * of every opening is drawn as a light line (RIM_W of a room wide where it is
- * near, between RIM_MIN and RIM_MAX units of the picture) on a dark one that is
- * RIM_HALO wider - the light one stands out of a light wall and the dark one of a
- * dark wall - and what is seen through an opening is up to BEHIND_DARK shades
- * darker than a wall that is as far away in the room one is in (see level_of).
+ * is in, and from the side a corridor is easily taken for a wall).  So what is
+ * seen through an opening is up to BEHIND_DARK shades darker than a wall that is
+ * as far away in the room one is in (see level_of), and the edge of an opening is
+ * a thin dark line, like the edge of a wall (the lines are black, as they are in
+ * the Classic picture: there are no light ones).
  */
-#define RIM_W 0.03
-#define RIM_MIN 1.0
-#define RIM_MAX 2.0
-#define RIM_HALO 1.5
 #define BEHIND_DARK 3.0
 
 /*
@@ -76,7 +71,7 @@
  * for west-east and blue for up-down, as in the original) in 4 roles (a wall in
  * front, a wall at the side, the ceiling, the floor) - from near to far they
  * fade into the fog - and then the lines, the fog and the other things, and
- * last the light edges of the openings (M3DR_LEVELS shades as well).
+ * last the shades of the walls that are between the four roles (PAL_XROLE).
  */
 #define PAL_EDGES (M3DR_LEVELS * 12)
 #define PAL_FOG (PAL_EDGES + M3DR_LEVELS)
@@ -86,8 +81,7 @@
 #define PAL_TARGET (PAL_FOG + 4)
 #define PAL_TARGET_HI (PAL_FOG + 5)
 #define PAL_TARGET_EDGE (PAL_FOG + 6)
-#define PAL_RIM (PAL_FOG + 8)
-#define PAL_XROLE (PAL_RIM + M3DR_LEVELS)	/* the shades of walls that are between the four of the standard picture, see shade_role() */
+#define PAL_XROLE (PAL_FOG + 8)		/* the shades of walls that are between the four of the standard picture, see shade_role() */
 
 /*
  * How light a wall is depends on the way it faces, as seen from the eye: a wall
@@ -115,7 +109,6 @@ void m3dr_palette(float *rgb)
 	};
 	static const double fog[3] = { 0.17, 0.18, 0.24 };
 	static const double line[3] = { 0.04, 0.04, 0.07 };
-	static const double rim[3] = { 0.86, 0.88, 0.96 };
 	int l, c, r, k;
 
 	for(l = 0; l < M3DR_LEVELS; l++)
@@ -131,10 +124,7 @@ void m3dr_palette(float *rgb)
 					rgb[(PAL_XROLE + (l * 3 + c) * (N_ROLES - 4) + (r - 4)) * 3 + k] = (float)(hue[c][k] * role_light[r] * (1 - m) + fog[k] * m);
 		}
 		for(k = 0; k < 3; k++)
-		{
 			rgb[(PAL_EDGES + l) * 3 + k] = (float)(line[k] * (1 - m) + fog[k] * m);
-			rgb[(PAL_RIM + l) * 3 + k] = (float)(rim[k] * (1 - m) + fog[k] * m);
-		}
 	}
 	for(k = 0; k < 3; k++)
 		rgb[PAL_FOG * 3 + k] = (float)fog[k];
@@ -694,11 +684,9 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 	/*
 	 * The sides: the polygons of all of them first, then the lines (a polygon
 	 * of a drawing that has an outline, as the one of the app, would take half
-	 * of the line of the side that was drawn before it), and last the light
-	 * edges of the openings (pass 2) on the dark ones (pass 1), so that none of
-	 * the edges of an opening is covered by another one.
+	 * of the line of the side that was drawn before it).
 	 */
-	for(side_pass = 0; side_pass < 3; side_pass++)
+	for(side_pass = 0; side_pass < 2; side_pass++)
 	for(f = v.f0; f < v.f0 + v.nf; f++)
 	{
 		const struct face *fc = &r->f[f];
@@ -733,7 +721,6 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 		{
 			/* (thick near, and not thinner than 1.5 far away) */
 			double w = FOCAL * 0.035 / zf;
-			if(side_pass == 2) continue;
 			if(w < 1.5) w = 1.5;
 			if(w > 4.5) w = 4.5;
 			edges(s, quad, win, v.nw, w, colbase + PAL_MARK);
@@ -748,28 +735,16 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 					s->line(s->ctx, x1, y1, x2, y2, w, colbase + PAL_MARK);
 			}
 		}
-		else if(fc->kind == K_WALL)
-		{
-			if(side_pass == 1 && area >= 8)
-				edges(s, quad, win, v.nw, 1, colbase + PAL_EDGES + level);
-		}
-		else if(area >= 8)
+		else if(side_pass == 1 && area >= 8)
 		{
 			/*
-			 * The edge of an opening: light on dark.  (An opening into a room that
-			 * is marked has the thick edge of the marks on its far side already.)
+			 * A thin dark line round a wall and round an opening.  (An opening into a
+			 * room that is marked has the thick edge of the marks on its far side
+			 * already.)
 			 */
-			int nr = m3d_room(maze, v.x + cdx[c], v.y + cdy[c], v.z + cdz[c]);
+			int nr = fc->kind == K_WALL ? 0 : m3d_room(maze, v.x + cdx[c], v.y + cdy[c], v.z + cdz[c]);
 			if(nr >= 0 && !(nr & MAZE_ROOM_MARK))
-			{
-				double w = FOCAL * RIM_W / zf;
-				if(w < RIM_MIN) w = RIM_MIN;
-				if(w > RIM_MAX) w = RIM_MAX;
-				if(side_pass == 1)
-					edges(s, quad, win, v.nw, w + RIM_HALO, colbase + PAL_EDGES + level);
-				else
-					edges(s, quad, win, v.nw, w, colbase + PAL_RIM + level);
-			}
+				edges(s, quad, win, v.nw, 1, colbase + PAL_EDGES + level);
 		}
 	}
 
