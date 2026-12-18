@@ -28,14 +28,25 @@
  * and gives the index of the first of them to m3dr_draw() as colbase.
  */
 #define M3DR_LEVELS 12
-#define M3DR_NCOLOURS (M3DR_LEVELS * 12 + M3DR_LEVELS + 8 + M3DR_LEVELS * 3 * 5)
+#define M3DR_HUES 7		/* the three of the directions of the walls, and the four of the schemes with one colour */
+#define M3DR_NCOLOURS (M3DR_LEVELS * M3DR_HUES * 4 + M3DR_LEVELS + 8 + M3DR_LEVELS * M3DR_HUES * 5)
 void m3dr_palette(float *rgb);
+
+/*
+ * The colours of the walls: 0 is the colour of the direction that a wall has (green for the walls that go north -
+ * south, red for west - east, blue for up - down, as in the original), 1 .. M3DR_WALLS - 1 is one colour for all of
+ * them (grey, brick, green, blue; the walls are told apart by how light they are, as the way they face the eye and
+ * how far away they are give it).  Any other number is 0.  It is the setting of the renderer, not of a picture: it
+ * is read when a picture is made.
+ */
+#define M3DR_WALLS 5
 
 typedef struct M3DR M3DR;
 
 /* The renderer keeps its lists between pictures; it needs to be made once. */
 M3DR *m3dr_new(void);
 void m3dr_free(M3DR *r);
+void m3dr_set_walls(M3DR *r, int scheme);
 
 /*
  * The eye.  The picture is the room one is in seen from the standard eye (see

@@ -151,11 +151,12 @@ enum {
  */
 
 /*
- * The preferences (View, Information, Drag, Drag direction, Animation) and the picture that follows a finger; the
+ * The preferences (View, Walls, Information, Drag, Drag direction, Animation) and the picture that follows a finger; the
  * game_ui is also required to force a call of changed_state().
  */
 struct game_ui {
 	int view3d;	/* View: 0 the classic drawing, 1 the perspective ("Real 3D") picture */
+	int walls;	/* Walls (Real 3D): 0 the colour of a wall goes by its direction, 1 .. M3DR_WALLS - 1 one colour for all of them */
 	int panel;	/* Information: PANEL_AUTO, PANEL_BESIDE or PANEL_BELOW */
 	int drag;	/* Drag: DRAG_OFF, DRAG_LOOK (what the game starts with) or DRAG_WALK (Real 3D only) */
 	int dragdir;	/* Drag direction: DRAGDIR_FINGER or DRAGDIR_PICTURE */
@@ -725,6 +726,7 @@ static game_ui *new_ui(const game_state *state)
    game_ui *ui = snew(game_ui);
    memset(ui, 0, sizeof *ui);
    ui->view3d = 1;		/* the perspective picture is what the game starts with (the classic drawing is a choice of View) */
+   ui->walls = 0;
    ui->panel = PANEL_AUTO;
    ui->drag = DRAG_LOOK;
    ui->dragdir = DRAGDIR_FINGER;
@@ -742,7 +744,7 @@ static void free_ui(game_ui *ui)
  * would see - the same maze, the same moves, the same state, only the picture
  * is made in a different way (maze3dr.c).
  */
-enum { PREF_VIEW, PREF_PANEL, PREF_DRAG, PREF_DRAGDIR, PREF_ANIM, N_PREF_ITEMS };
+enum { PREF_VIEW, PREF_WALLS, PREF_PANEL, PREF_DRAG, PREF_DRAGDIR, PREF_ANIM, N_PREF_ITEMS };
 
 static config_item *get_prefs(game_ui *ui)
 {
@@ -754,6 +756,17 @@ static config_item *get_prefs(game_ui *ui)
 	ret[PREF_VIEW].u.choices.choicenames = ":Classic:Real 3D";
 	ret[PREF_VIEW].u.choices.choicekws = ":classic:3d";
 	ret[PREF_VIEW].u.choices.selected = ui->view3d;
+
+	/*
+	 * (A new keyword: a file that was saved before it has no line for it and keeps the default.  The order of
+	 * the choices is that of the schemes of the renderer, m3dr_set_walls.)
+	 */
+	ret[PREF_WALLS].name = "Walls (Real 3D)";
+	ret[PREF_WALLS].kw = "walls";
+	ret[PREF_WALLS].type = C_CHOICES;
+	ret[PREF_WALLS].u.choices.choicenames = ":By direction:Grey:Brick:Green:Blue";
+	ret[PREF_WALLS].u.choices.choicekws = ":direction:grey:brick:green:blue";
+	ret[PREF_WALLS].u.choices.selected = ui->walls;
 
 	ret[PREF_PANEL].name = "Information";
 	ret[PREF_PANEL].kw = "panel";
@@ -799,6 +812,8 @@ static config_item *get_prefs(game_ui *ui)
 static void set_prefs(game_ui *ui, const config_item *cfg)
 {
 	ui->view3d = (cfg[PREF_VIEW].u.choices.selected == 1);
+	ui->walls = cfg[PREF_WALLS].u.choices.selected;
+	if(ui->walls < 0 || ui->walls >= M3DR_WALLS) ui->walls = 0;
 	ui->panel = cfg[PREF_PANEL].u.choices.selected;
 	if(ui->panel < PANEL_AUTO || ui->panel > PANEL_BELOW) ui->panel = PANEL_AUTO;
 	ui->drag = cfg[PREF_DRAG].u.choices.selected;
@@ -1847,7 +1862,7 @@ static void pose_camera(const game_state *state, const game_ui *ui, const MAZEVI
 }
 
 static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state,
-			const MAZEVIEW *view, const m3dr_cam *cam, double sz, int thread_on)
+			const MAZEVIEW *view, const m3dr_cam *cam, double sz, int thread_on, int walls)
 {
 	struct sink3d s;
 	m3dr_sink sink;
@@ -1861,6 +1876,7 @@ static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state
 
 	/* (the picture is square, and the outline of a polygon must not go over the edge of it) */
 	clip(dr, 0, 0, scale(450), scale(450));
+	m3dr_set_walls(ds->r3d, walls);
 	m3dr_draw_cam(ds->r3d, state->maze, view, cam, thread_on, COL_3D, &sink, &info);
 	unclip(dr);
 
@@ -2143,7 +2159,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 	m3dr_cam cam;
 
 	pose_camera(state, ui, &view, &shifted, &cam);
-	draw_view3d(dr, ds, state, &shifted, &cam, sz, thread > -1);
+	draw_view3d(dr, ds, state, &shifted, &cam, sz, thread > -1, ui->walls);
 	if(animtime != 0 && ds->targrad)
 	{
 		/* (the picture is drawn again for the pose, and the flash goes over it) */

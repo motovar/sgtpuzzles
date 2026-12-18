@@ -67,13 +67,16 @@
 #define BEHIND_DARK 3.0
 
 /*
- * The colours: M3DR_LEVELS shades of 3 hues (green for north-south walls, red
- * for west-east and blue for up-down, as in the original) in 4 roles (a wall in
+ * The colours: M3DR_LEVELS shades of M3DR_HUES hues in 4 roles (a wall in
  * front, a wall at the side, the ceiling, the floor) - from near to far they
  * fade into the fog - and then the lines, the fog and the other things, and
- * last the shades of the walls that are between the four roles (PAL_XROLE).
+ * last the shades of the walls that are between the four roles (PAL_XROLE).  The
+ * first three hues are the ones of the directions of the walls (green for
+ * north-south walls, red for west-east and blue for up-down, as in the
+ * original); the rest are the colours of the schemes with one colour for every
+ * wall (m3dr_set_walls).
  */
-#define PAL_EDGES (M3DR_LEVELS * 12)
+#define PAL_EDGES (M3DR_LEVELS * M3DR_HUES * 4)
 #define PAL_FOG (PAL_EDGES + M3DR_LEVELS)
 #define PAL_MARK (PAL_FOG + 1)
 #define PAL_THREAD (PAL_FOG + 2)
@@ -84,16 +87,22 @@
 #define PAL_XROLE (PAL_FOG + 8)		/* the shades of walls that are between the four of the standard picture, see shade_role() */
 
 /*
- * How light a wall is depends on the way it faces, as seen from the eye: a wall
- * in front 1.00, the ones at the sides 0.80, the ceiling 0.92 and the floor 0.66
- * (so one can tell which way is up when one has rolled over).  The standard
- * picture only has these four.  When the eye is on its way to the next state a
- * wall faces it in between, so the lightness goes from one of them to the other
- * through the shades that are listed after them (the first four are the four
- * above, and the nearest of all of them is taken).
+ * How light a wall is depends on the way it faces, as seen from the eye: with the
+ * colours of the directions a wall in front 1.00, the ones at the sides 0.80, the
+ * ceiling 0.92 and the floor 0.66 (so one can tell which way is up when one has
+ * rolled over).  The standard picture only has these four.  When the eye is on
+ * its way to the next state a wall faces it in between, so the lightness goes
+ * from one of them to the other through the shades that are listed after them
+ * (the first four are the four above, and the nearest of all of them is taken).
+ * With one colour the lightness is all that tells the walls apart (the hue does
+ * not), so the roles are further apart: 1.00, 0.78, 0.90 and 0.58.
  */
 #define N_ROLES 9
-static const double role_light[N_ROLES] = { 1.00, 0.80, 0.92, 0.66, 0.70, 0.75, 0.84, 0.88, 0.96 };
+static const double role_light[2][N_ROLES] = {
+	{ 1.00, 0.80, 0.92, 0.66, 0.70, 0.75, 0.84, 0.88, 0.96 },	/* the colours of the directions */
+	{ 1.00, 0.78, 0.90, 0.58, 0.65, 0.71, 0.82, 0.86, 0.95 }	/* one colour */
+};
+#define HUE_GROUP(h) ((h) < 3 ? 0 : 1)
 
 static double fogmix(int level)
 {
@@ -102,10 +111,14 @@ static double fogmix(int level)
 
 void m3dr_palette(float *rgb)
 {
-	static const double hue[3][3] = {
+	static const double hue[M3DR_HUES][3] = {
 		{ 0.30, 0.78, 0.36 },	/* north - south */
 		{ 0.92, 0.40, 0.43 },	/* west - east */
-		{ 0.36, 0.52, 0.96 }	/* up - down */
+		{ 0.36, 0.52, 0.96 },	/* up - down */
+		{ 0.66, 0.68, 0.72 },	/* one colour: grey */
+		{ 0.82, 0.42, 0.32 },	/* ... brick */
+		{ 0.48, 0.72, 0.44 },	/* ... green */
+		{ 0.42, 0.60, 0.86 }	/* ... blue */
 	};
 	static const double fog[3] = { 0.17, 0.18, 0.24 };
 	static const double line[3] = { 0.04, 0.04, 0.07 };
@@ -114,14 +127,15 @@ void m3dr_palette(float *rgb)
 	for(l = 0; l < M3DR_LEVELS; l++)
 	{
 		double m = fogmix(l);
-		for(c = 0; c < 3; c++)
+		for(c = 0; c < M3DR_HUES; c++)
 		{
+			const double *light = role_light[HUE_GROUP(c)];
 			for(r = 0; r < 4; r++)
 				for(k = 0; k < 3; k++)
-					rgb[(((l * 3 + c) * 4 + r) * 3) + k] = (float)(hue[c][k] * role_light[r] * (1 - m) + fog[k] * m);
+					rgb[(((l * M3DR_HUES + c) * 4 + r) * 3) + k] = (float)(hue[c][k] * light[r] * (1 - m) + fog[k] * m);
 			for(r = 4; r < N_ROLES; r++)
 				for(k = 0; k < 3; k++)
-					rgb[(PAL_XROLE + (l * 3 + c) * (N_ROLES - 4) + (r - 4)) * 3 + k] = (float)(hue[c][k] * role_light[r] * (1 - m) + fog[k] * m);
+					rgb[(PAL_XROLE + (l * M3DR_HUES + c) * (N_ROLES - 4) + (r - 4)) * 3 + k] = (float)(hue[c][k] * light[r] * (1 - m) + fog[k] * m);
 		}
 		for(k = 0; k < 3; k++)
 			rgb[(PAL_EDGES + l) * 3 + k] = (float)(line[k] * (1 - m) + fog[k] * m);
@@ -243,8 +257,9 @@ static int face_quad(const m3dr_cam *cam, int i, int j, int k, int rd, double q[
  * to the lightness that the way it faces gives, which is that of the four of the standard picture when the eye looks
  * straight at it or along it, and in between otherwise.
  */
-static int shade_role(const m3dr_cam *cam, int rd)
+static int shade_role(const m3dr_cam *cam, int rd, int group)
 {
+	const double *light = role_light[group];
 	/* the way into the room (the opposite of the way out of it that the side faces) */
 	double n[3] = { 0, 0, 0 }, mr, mu, mf, b, best = 1e9;
 	int i, role = 0;
@@ -260,10 +275,10 @@ static int shade_role(const m3dr_cam *cam, int rd)
 	mr = n[0] * cam->right[0] + n[1] * cam->right[1] + n[2] * cam->right[2];
 	mu = n[0] * cam->up[0] + n[1] * cam->up[1] + n[2] * cam->up[2];
 	mf = n[0] * cam->fwd[0] + n[1] * cam->fwd[1] + n[2] * cam->fwd[2];
-	b = mf * mf * role_light[0] + mr * mr * role_light[1] + mu * mu * (mu < 0 ? role_light[2] : role_light[3]);
+	b = mf * mf * light[0] + mr * mr * light[1] + mu * mu * (mu < 0 ? light[2] : light[3]);
 	for(i = 0; i < N_ROLES; i++)
 	{
-		double d = fabs(role_light[i] - b);
+		double d = fabs(light[i] - b);
 		if(d < best - 1e-9)
 		{
 			best = d;
@@ -273,11 +288,11 @@ static int shade_role(const m3dr_cam *cam, int rd)
 	return role;
 }
 
-/* The colour of a wall of a shade of a hue (0 .. 2) in a fog level */
-static int wall_colour(int level, int cls, int role)
+/* The colour of a wall of a shade of a hue (0 .. M3DR_HUES - 1) in a fog level */
+static int wall_colour(int level, int hue, int role)
 {
-	if(role < 4) return (level * 3 + cls) * 4 + role;
-	return PAL_XROLE + (level * 3 + cls) * (N_ROLES - 4) + (role - 4);
+	if(role < 4) return (level * M3DR_HUES + hue) * 4 + role;
+	return PAL_XROLE + (level * M3DR_HUES + hue) * (N_ROLES - 4) + (role - 4);
 }
 
 /* Is the eye on the inner side of the plane of a side of the room (i, j, k)?  (Then it sees the inside of the side.) */
@@ -445,6 +460,7 @@ struct M3DR {
 	int oom;		/* an allocation failed, so the picture is not complete */
 	int truncated;
 	m3dr_cam cam;		/* the eye of the picture that is being made */
+	int walls;		/* the colours of the walls: 0 by the direction of the wall, 1 .. one colour for all (m3dr_set_walls) */
 };
 
 static int reserve(void **p, int *cap, int need, size_t size)
@@ -466,6 +482,11 @@ M3DR *m3dr_new(void)
 {
 	M3DR *r = (M3DR *)calloc(1, sizeof(M3DR));
 	return r;
+}
+
+void m3dr_set_walls(M3DR *r, int scheme)
+{
+	if(r) r->walls = (scheme > 0 && scheme < M3DR_WALLS) ? scheme : 0;
 }
 
 void m3dr_free(M3DR *r)
@@ -706,8 +727,9 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 				s->polygon(s->ctx, r->pool + fc->off, fc->n, colbase + PAL_FOG, colbase + PAL_FOG, v.x, v.y, v.z, M3DR_FOG);
 			else if(fc->kind == K_WALL)
 			{
-				cls = c / 2;
-				role = shade_role(&r->cam, rd);
+				/* (the direction of the wall, or the colour that all of them have: the hues from 3 on) */
+				cls = r->walls ? 2 + r->walls : c / 2;
+				role = shade_role(&r->cam, rd, HUE_GROUP(cls));
 				fill = colbase + wall_colour(level, cls, role);
 				s->polygon(s->ctx, r->pool + fc->off, fc->n, fill, fill, v.x, v.y, v.z, rd);
 			}
