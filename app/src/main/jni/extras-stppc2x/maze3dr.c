@@ -637,8 +637,9 @@ static void edges(const m3dr_sink *s, const double *quad, const double *win, int
 	}
 }
 
-static void disc(const m3dr_sink *s, const double *win, int nw, double cx, double cy, double rad,
-		 int fill, int outline, const struct visit *v, int what)
+/* (returns whether any of it is in the window: a ball that is all outside it is not drawn) */
+static int disc(const m3dr_sink *s, const double *win, int nw, double cx, double cy, double rad,
+		int fill, int outline, const struct visit *v, int what)
 {
 	double xy[2 * 64], out[2 * MAX_PT];
 	int n = 12 + (int)(rad / 4), t, m;
@@ -653,6 +654,7 @@ static void disc(const m3dr_sink *s, const double *win, int nw, double cx, doubl
 	m = clip_poly(xy, n, win, nw, out);
 	if(m >= 3)
 		s->polygon(s->ctx, out, m, fill, outline, v->x, v->y, v->z, what);
+	return m >= 3;
 }
 
 /*
@@ -822,6 +824,7 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 	if(room & MAZE_ROOM_TARGET)
 	{
 		double cx, cy, rad, wgt, ball[3], e[3];
+		int drawn;
 
 		ball[0] = v.i;
 		ball[1] = v.j;
@@ -842,9 +845,10 @@ static void paint_visit(M3DR *r, MAZE *maze, const MAZEVIEW *view, int q, int th
 			if(wgt < 0) wgt = 0;
 			if(wgt > 1) wgt = 1;
 			rad = rad * (1 - wgt) + TARGET_BIG * wgt;
-			disc(s, win, v.nw, cx, cy, rad, colbase + PAL_TARGET, colbase + PAL_TARGET_EDGE, &v, M3DR_TARGET);
+			drawn = disc(s, win, v.nw, cx, cy, rad, colbase + PAL_TARGET, colbase + PAL_TARGET_EDGE, &v, M3DR_TARGET);
 			disc(s, win, v.nw, cx - 0.32 * rad, cy - 0.32 * rad, 0.36 * rad, colbase + PAL_TARGET_HI, colbase + PAL_TARGET_HI, &v, M3DR_TARGET);
-			if(!info->target_seen || q < *target_q)
+			/* (seen is what is in the picture: when the eye looks away the ball is in front of the eye but not in the picture) */
+			if(drawn && (!info->target_seen || q < *target_q))
 			{
 				info->target_seen = 1;
 				info->target_x = cx;

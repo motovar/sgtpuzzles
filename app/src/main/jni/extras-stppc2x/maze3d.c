@@ -1892,10 +1892,17 @@ static void draw_view3d(drawing *dr, game_drawstate *ds, const game_state *state
 	if(info.target_seen)
 	{
 		int r = (int)(info.target_r + 0.5);
+		double tx = info.target_x, ty = info.target_y;
 		if(r < 1) r = 1;
 		if(r > 224) r = 224;
-		ds->targx = (int)(info.target_x + 0.5);
-		ds->targy = (int)(info.target_y + 0.5);
+		/* (a ball that is partly in the picture can have its middle far outside it, when the eye looks to the side: the
+		 * flash is kept inside, where the ball is as near as the picture allows) */
+		if(!(tx > 0)) tx = 0;
+		if(tx > 450) tx = 450;
+		if(!(ty > 0)) ty = 0;
+		if(ty > 450) ty = 450;
+		ds->targx = (int)(tx + 0.5);
+		ds->targy = (int)(ty + 0.5);
 		ds->targrad = 225 - r;
 	}
 }
@@ -2088,6 +2095,32 @@ static void draw_separator(drawing *dr, double sz, int layout)
 	draw_line(dr, scale(450), 0, scale(450), scale(450), COL_LINE);
 }
 
+/*
+ * The flash of the target: a ball that grows and shrinks over what is there, where the ball of the target was seen
+ * last.  It is drawn in the picture only (a ball at the edge of it must not go over the information beside or below
+ * it), and what is told to have changed is only what is in the picture.
+ */
+static void draw_flash(drawing *dr, const game_drawstate *ds, double sz, int white, int update)
+{
+	int radius = scale(225 - ds->targrad);
+	int cx = scale(ds->targx), cy = scale(ds->targy);
+	int pic = scale(450);
+	int x0 = cx - radius, y0 = cy - radius, x1 = cx + radius + 1, y1 = cy + radius + 1;
+
+	clip(dr, 0, 0, pic, pic);
+	draw_circle(dr, cx, cy, radius, white ? COL_WHITE : COL_TARGET, COL_LINE);
+	unclip(dr);
+	if(update)
+	{
+		if(x0 < 0) x0 = 0;
+		if(y0 < 0) y0 = 0;
+		if(x1 > pic) x1 = pic;
+		if(y1 > pic) y1 = pic;
+		if(x1 > x0 && y1 > y0)
+			draw_update(dr, x0, y0, x1 - x0, y1 - y0);
+	}
+}
+
 static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldstate,
 			const game_state *state, int dir, const game_ui *ui,
 			float animtime, float flashtime)
@@ -2128,17 +2161,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
     if(animtime != 0 && !posed)
     {
     	if(ds->targrad)
-	{
-		int frame = (int)(animtime / ANIM_TIME);
-		int radius = scale(225 - ds->targrad);
-		if(frame % 2) 
-			colline = COL_WHITE;
-		else
-			colline = COL_TARGET;
-		draw_circle(dr, scale(ds->targx), scale(ds->targy), radius, colline, COL_LINE);
-		
-    		draw_update(dr, scale(ds->targx)-radius, scale(ds->targy)-radius, radius*2+1, radius*2+1);
-	}
+			draw_flash(dr, ds, sz, ((int)(animtime / ANIM_TIME)) % 2, 1);
 	return;
     }
 
@@ -2171,8 +2194,7 @@ static void game_redraw(drawing *dr, game_drawstate *ds, const game_state *oldst
 	if(animtime != 0 && ds->targrad)
 	{
 		/* (the picture is drawn again for the pose, and the flash goes over it) */
-		int frame = (int)(animtime / ANIM_TIME);
-		draw_circle(dr, scale(ds->targx), scale(ds->targy), scale(225 - ds->targrad), (frame % 2) ? COL_WHITE : COL_TARGET, COL_LINE);
+		draw_flash(dr, ds, sz, ((int)(animtime / ANIM_TIME)) % 2, 0);
 	}
 	draw_separator(dr, sz, layout);
 	draw_update(dr, 0, 0, scale(lw), scale(lh));
