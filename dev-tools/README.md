@@ -13,7 +13,8 @@ with Pillow for the icons).
 * `tests/evfuzz.c` - random key/mouse/undo/redo/restart/serialise/new game events (use with ASAN; the leak in
   `newgame_undo_deserialise_check` of the midend is in `lsan.supp`: `LSAN_OPTIONS=suppressions=$PWD/lsan.supp`).
   `EVPREFS="view:1"` sets preferences of the game after every new game (keyword:number, for a choice the number of the
-  choice from 0) and `EVPREFS=random` switches them at random between the events; `EVCHECK=1` draws through a
+  choice from 0; they can be put together, `EVPREFS="view:1,walls:3,random"`; a keyword that the game doesn't have or a number
+  that is not a choice stops the run) and `EVPREFS=random` switches them at random between the events; `EVCHECK=1` draws through a
   drawing API that checks every call instead of the one that draws nothing (colour numbers of the game, an outline colour for
   polygons and circles, finite numbers, drawing only between start_draw and end_draw, clip and unclip that match),
   `EVCHECK=bounds` also wants everything inside the window (3 pixels for outlines, a thick line may go over by its width).
@@ -71,7 +72,14 @@ with Pillow for the icons).
     eye of the state that the moves of the game lead to (3000 eyes, same picture); `m3dview edges` checks the lines of 7200 pictures (every
     line is a thin dark edge of the palette or a line of a marked room, no light one, the edges of the palette are dark) and that every
     wall and every opening of the room one is in has its four edges, cut to the picture (it fails on a picture with light rims round the
-    openings, and on one with no lines round them); `m3dview camray [seeds]` is `ray` for pictures from
+    openings, and on one with no lines round them); `m3dview walls` checks the colours of the walls (`m3dr_set_walls`): the palette (no colour
+    outside 0..1, the four shades of a wall told apart, the thread, the marks and the target at least 0.25 from every wall) and 1008 pictures
+    - from the standard eye, from eyes that look about and from eyes that walk - each made with all 5 choices and with numbers that are not
+    choices: the same polygons and lines in the same places, a wall has the hue of its direction (By direction) or of the choice (one colour), the
+    same fog level and the same shade with every one-colour choice, everything that is not a wall is the same, and a number that is not a choice
+    is By direction (a renderer that ignores the choice, one that has the wrong stride for the shades between the four, a palette that has two shades
+    alike or a thread of the colour of a wall fail it); the other tests of `m3dview` take `M3DWALLS=n` (0 By direction, 1 grey, 2 brick, 3 green,
+    4 blue) for the renderer they make; `m3dview camray [seeds]` is `ray` for pictures from
     other eyes (looking about at any angle, walking on up to a room, as the drag of a finger gives them: `m3dr_draw_cam`; 5183 pictures,
     42 million points: covered once, by the right wall, the first room there, none left to the fog); `m3dview cam <dir> ...` writes such
     pictures to look at (poses `y30p10`, `w0.4`, ...); `m3dview perf` finds the worst places in 8 mazes and times them
@@ -98,9 +106,13 @@ with Pillow for the icons).
     (the keyword of Drag is `dragmode`: `drag` was the one that a version that started with Look and walk saved).
   - `tests/m3dprefs.c` (build it with the game file `maze3d.c` like `evfuzz`: `sh nb.sh prog maze3d $JNI/extras-stppc2x/maze3d.c tests/m3dprefs.c m3dprefs
     -I$JNI/extras-stppc2x`, `XSRC` as for `m3drules`): the saved preferences read the way the front end reads them (`midend_load_prefs`): a game with
-    none starts in the Real 3D view with a finger that looks; the files of the earlier version (all 108 combinations of its values, the old `drag=`
-    line in them) are read without a fault, the old line is skipped and all the others count; what the game saves reads back; a value that is not
-    known makes the midend refuse the whole file (the reason why no value of a saved preference may be taken away, and a new keyword is how a default is changed).
+    none starts in the Real 3D view with a finger that looks and walls that have the colours of their directions; the files of the earlier version (all 108
+    combinations of its values, the old `drag=` line in them, no `walls=`) are read without a fault, the old line is skipped and all the others count; what
+    the game saves reads back (180 combinations, all five choices of Walls); a value that is not
+    known (`walls=pink`) makes the midend refuse the whole file (the reason why no value of a saved preference may be taken away, and a new keyword is how a
+    default is changed); and the pictures that the game draws are recorded through a drawing API of the test (`draw_polygon` of the polygons): with Walls: By direction
+    the walls have the three hues of the directions, with Grey, Brick, Green or Blue they have the one hue of the choice (6 games, 5 choices, found in the numbers of
+    the palette that the renderer made), and the Classic view uses no colour of the 3D palette whatever the choice is.
   - `tests/m3dpath.c` (build it like `m3dview`): the keys that take one from the start of a game to a given room and way of
     facing - for looking at a picture that somebody saw: `m3dpath x y z target double seed px py pz ori` prints the game ID
     and `key:NN ...` for `icons/icontool` (a shortest way, by a breadth first search over rooms and orientations).

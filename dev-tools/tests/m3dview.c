@@ -13,6 +13,12 @@
  *   m3dview edges             the lines of a picture: a thin (1 unit) dark line round every wall and every opening, in the shades of the
  *                             edges (black, fading into the fog; there is no light line), and the thick ones of the marks; the lines that
  *                             the sides of the room one is in have to be there, as the geometry has them (clipped to the picture)
+ *   m3dview walls             the colours of the walls (m3dr_set_walls: by the direction of the wall, or one colour for all of them - grey,
+ *                             brick, green, blue): the palette (all colours are colours, the roles of a wall are told apart, the thread, the
+ *                             marks and the target stand out from every wall), and the pictures from the standard eye and from other eyes made
+ *                             with each of the choices have to be the same pictures but for the hue of the walls (the same polygons and
+ *                             lines, the same shades), the hue is the one of the choice (the direction of the wall, or the one colour),
+ *                             and a choice that is not one is the colours of the directions
  *   m3dview frames            the table of the turns of the original (mve) against turns done with vectors: every
  *                             one of the 24 ways to hold the head, every turn, has to give the head the way a
  *                             rigid turn gives it, and the sides of the picture have to be a right handed frame
@@ -35,6 +41,14 @@
 #include "maze3dr.c"
 
 static int fails;
+
+/* the renderer, with the colours of the walls that M3DWALLS says (0 by the direction of the wall, 1 grey, 2 brick, 3 green, 4 blue) */
+static M3DR *new_renderer(void)
+{
+    M3DR *r = m3dr_new();
+    if (getenv("M3DWALLS")) m3dr_set_walls(r, atoi(getenv("M3DWALLS")));
+    return r;
+}
 #define CHECK(cond, ...) do { if (!(cond)) { fails++; if (fails < 40) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 
 static double now(void)
@@ -408,7 +422,7 @@ static void do_ray(int argc, char **argv)
     };
     int nseeds = argc > 0 ? atoi(argv[0]) : 3;
     int s, z, o, n, ori[36];
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     double t0 = now();
 
     n = orientations(ori);
@@ -487,7 +501,7 @@ static void do_camray(int argc, char **argv)
     };
     int nseeds = argc > 0 ? atoi(argv[0]) : 3;
     int s, z, n, ori[36], looks = 0, walks = 0, skipped = 0;
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     double t0 = now();
 
     n = orientations(ori);
@@ -581,7 +595,7 @@ static void do_quarter(void)
     int ori[36], n, o, yi, pi, ri, checked = 0, pics_checked = 0, bad = 0;
     double worst_axis = 0, worst_eye = 0;
     MAZE *maze = m3d_new(7, 6, 5, MAZE_ANYWHERE, 1, 4242);
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     int x[4], y[4], z[4], t;
 
     m3dr_palette(pal);
@@ -774,7 +788,7 @@ static void do_png(int argc, char **argv)
 {
     MAZE *maze;
     MAZEVIEW view;
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     m3dr_info info;
     const char *dir, *moves = "";
     int n = 0, solve = 0;
@@ -841,7 +855,7 @@ static void do_cam(int argc, char **argv)
 {
     MAZE *maze;
     MAZEVIEW view;
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     m3dr_info info;
     const char *dir, *moves, *poses;
     char name[300], *list, *tok;
@@ -924,7 +938,7 @@ static void do_edges(void)
 {
     static const int sides[5] = { MAZE_D_F, MAZE_D_L, MAZE_D_R, MAZE_D_U, MAZE_D_D };
     static const double corners[8] = { 0, 0, PIC, 0, PIC, PIC, 0, PIC };
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     int seed, pics = 0, lines = 0, edge_lines = 0, mark_lines = 0, sides_checked = 0, openings_checked = 0, marked_rooms = 0, l, k;
 
     m3dr_palette(pal);
@@ -1007,10 +1021,240 @@ static void do_edges(void)
     m3dr_free(r);
 }
 
+/* ---------------------------------------------------------------------- */
+/* The colours of the walls */
+
+/* what the colour of a wall is, by its number in the palette (the layout that m3dr_palette makes); 0 if it is not the colour of a wall */
+static int decode_wall(int idx, int *level, int *hue, int *role)
+{
+    int t;
+    if (idx >= 0 && idx < PAL_EDGES) { t = idx / 4; *role = idx % 4; }
+    else if (idx >= PAL_XROLE && idx < PAL_XROLE + M3DR_LEVELS * M3DR_HUES * (N_ROLES - 4)) {
+        t = (idx - PAL_XROLE) / (N_ROLES - 4);
+        *role = 4 + (idx - PAL_XROLE) % (N_ROLES - 4);
+    } else return 0;
+    *hue = t % M3DR_HUES;
+    *level = t / M3DR_HUES;
+    return 1;
+}
+
+static double cdist(const float *a, const float *b)
+{
+    return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+/* a copy of the recorded primitives */
+static struct prim *snap(void)
+{
+    struct prim *c = malloc((nprims ? nprims : 1) * sizeof *c);
+    int i;
+    for (i = 0; i < nprims; i++) {
+        c[i] = prims[i];
+        if (!prims[i].is_line) {
+            c[i].xy = malloc(sizeof(double) * 2 * prims[i].n);
+            memcpy(c[i].xy, prims[i].xy, sizeof(double) * 2 * prims[i].n);
+        }
+    }
+    return c;
+}
+
+static void snap_free(struct prim *c, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) if (!c[i].is_line) free(c[i].xy);
+    free(c);
+}
+
+static int same_geometry(const struct prim *a, const struct prim *b)
+{
+    int k;
+    if (a->is_line != b->is_line) return 0;
+    if (a->is_line) return a->x1 == b->x1 && a->y1 == b->y1 && a->x2 == b->x2 && a->y2 == b->y2 && a->width == b->width;
+    if (a->n != b->n || a->x != b->x || a->y != b->y || a->z != b->z || a->what != b->what) return 0;
+    for (k = 0; k < 2 * a->n; k++) if (a->xy[k] != b->xy[k]) return 0;
+    return 1;
+}
+
+#define N_SCHEMES 5
+static long walls_pictures, walls_polys, walls_between, walls_other;
+
+/*
+ * One picture, made with every choice of the walls.  eye is NULL for the standard one.  The roles (the shades) that the walls of the
+ * standard eye have are the ones of the way they face: in front 0, at a side 1, the ceiling 2, the floor 3.
+ */
+static void walls_picture(M3DR *r, MAZE *maze, const MAZEVIEW *view, const m3dr_cam *eye, int thread_on, const char *what)
+{
+    static const int not_schemes[] = { -1, N_SCHEMES, N_SCHEMES + 2, 1000 };
+    struct prim *pic[N_SCHEMES];
+    int npic[N_SCHEMES], s, i, standard = eye == NULL;
+    m3dr_cam cam;
+    m3dr_info info;
+
+    if (standard) m3dr_cam_standard(&cam); else cam = *eye;
+    for (s = 0; s < N_SCHEMES; s++) {
+        m3dr_set_walls(r, s);
+        clear_prims();
+        m3dr_draw_cam(r, maze, view, &cam, thread_on, 0, &rec_sink, &info);
+        pic[s] = snap();
+        npic[s] = nprims;
+    }
+    walls_pictures++;
+    for (s = 1; s < N_SCHEMES; s++) {
+        CHECK(npic[s] == npic[0], "%s: scheme %d has %d primitives, the colours of the directions %d", what, s, npic[s], npic[0]);
+        if (npic[s] != npic[0]) continue;
+        for (i = 0; i < npic[0]; i++) {
+            const struct prim *a = &pic[0][i], *b = &pic[s][i], *o = &pic[1][i];
+            CHECK(same_geometry(a, b), "%s: scheme %d: primitive %d is not where it is with the colours of the directions", what, s, i);
+            if (a->is_line) {
+                CHECK(a->colour == b->colour, "%s: scheme %d: the line %d has colour %d, not %d", what, s, i, b->colour, a->colour);
+            } else if (a->what > 5) {
+                CHECK(a->fill == b->fill && a->outline == b->outline, "%s: scheme %d: a polygon that is not a wall (%d) has other colours (%d/%d, not %d/%d)", what, s, a->what, b->fill, b->outline, a->fill, a->outline);
+                walls_other++;
+            } else {
+                int l0, h0, r0, ls, hs, rs, l1, h1, r1;
+                CHECK(a->fill == a->outline && b->fill == b->outline, "%s: a wall has an outline of another colour", what);
+                if (!decode_wall(a->fill, &l0, &h0, &r0) || !decode_wall(b->fill, &ls, &hs, &rs) || !decode_wall(o->fill, &l1, &h1, &r1)) {
+                    CHECK(0, "%s: scheme %d: a wall has colour %d / %d, which is not the colour of a wall", what, s, a->fill, b->fill);
+                    continue;
+                }
+                CHECK(h0 == view->compass[a->what] / 2, "%s: the wall %d of room %d,%d,%d has the hue %d, its direction is %d", what, a->what, a->x, a->y, a->z, h0, view->compass[a->what] / 2);
+                CHECK(hs == 2 + s, "%s: scheme %d: the wall %d has the hue %d, not %d", what, s, a->what, hs, 2 + s);
+                CHECK(ls == l0, "%s: scheme %d: the wall %d has the shade of fog %d, not %d", what, s, a->what, ls, l0);
+                CHECK(rs == r1, "%s: scheme %d: the wall %d has the role %d, not %d (as with scheme 1)", what, s, a->what, rs, r1);
+                if (standard) {
+                    static const int role_of_side[6] = { 0, 0, 1, 1, 2, 3 };	/* F, B, L, R, U, D (the back is not seen from the standard eye) */
+                    int want = role_of_side[a->what];
+                    CHECK(a->what == MAZE_D_B || (r0 == want && rs == want), "%s: the wall %d of the standard eye has the roles %d and %d, not %d", what, a->what, r0, rs, want);
+                    CHECK(r0 < 4 && rs < 4, "%s: a wall of the standard eye has a role between the four (%d, %d)", what, r0, rs);
+                }
+                if (rs >= 4) walls_between++;
+                walls_polys++;
+            }
+        }
+    }
+    for (i = 0; i < (int)(sizeof not_schemes / sizeof *not_schemes); i++) {
+        int k;
+        m3dr_set_walls(r, not_schemes[i]);
+        clear_prims();
+        m3dr_draw_cam(r, maze, view, &cam, thread_on, 0, &rec_sink, &info);
+        CHECK(nprims == npic[0], "%s: the choice %d has %d primitives, the colours of the directions %d", what, not_schemes[i], nprims, npic[0]);
+        for (k = 0; k < nprims && nprims == npic[0]; k++) {
+            const struct prim *a = &pic[0][k], *b = &prims[k];
+            CHECK(same_geometry(a, b) && (a->is_line ? a->colour == b->colour : (a->fill == b->fill && a->outline == b->outline)),
+                  "%s: the choice %d (it is not one) does not give the colours of the directions (primitive %d)", what, not_schemes[i], k);
+        }
+    }
+    for (s = 0; s < N_SCHEMES; s++) snap_free(pic[s], npic[s]);
+    clear_prims();
+}
+
+static void do_walls(void)
+{
+    static const int sizes[][3] = { { 4, 4, 4 }, { 6, 5, 4 }, { 3, 7, 5 }, { 8, 8, 3 }, { 12, 12, 12 }, { 5, 5, 1 } };
+    static const int specials[] = { PAL_MARK, PAL_THREAD, PAL_TARGET, PAL_TARGET_HI };
+    M3DR *r = m3dr_new();
+    double min_roles[M3DR_HUES], min_special = 1e9, min_between[M3DR_HUES];
+    int h, l, a, b, k, z, seed, n, ori[36], looks = 0, walks = 0;
+
+    m3dr_palette(pal);
+    for (k = 0; k < 3 * M3DR_NCOLOURS; k++) CHECK(pal[k] >= 0 && pal[k] <= 1, "the palette entry %d is %f", k, pal[k]);
+
+    /* The walls of one colour are told apart by how light they are: the four shades of the standard picture (and the ones between
+     * them, that the eye on its way from one state to the next sees) are different colours for every hue, and the thread, the marks
+     * and the target are not the colour of any wall. */
+    for (h = 0; h < M3DR_HUES; h++) {
+        min_roles[h] = min_between[h] = 1e9;
+        for (l = 0; l < M3DR_LEVELS; l++) {
+            for (a = 0; a < N_ROLES; a++) {
+                const float *ca = pal + 3 * wall_colour(l, h, a);
+                for (b = a + 1; b < N_ROLES; b++) {
+                    double d = cdist(ca, pal + 3 * wall_colour(l, h, b)) / (1 - fogmix(l));
+                    if (b < 4 && d < min_roles[h]) min_roles[h] = d;
+                    if (d < min_between[h]) min_between[h] = d;
+                }
+                for (k = 0; k < 4; k++) {
+                    double d = cdist(ca, pal + 3 * specials[k]);
+                    if (d < min_special) min_special = d;
+                }
+            }
+        }
+        /* (the fog makes the roles of a far wall alike; it is the same for every choice and so it is left out: the distance is
+         * counted as if there were none) */
+        CHECK(min_roles[h] >= (h < 3 ? 0.06 : 0.08), "hue %d: two of the four shades of a wall are only %.3f apart", h, min_roles[h]);
+        CHECK(min_between[h] >= 0.02, "hue %d: two shades of a wall are only %.3f apart", h, min_between[h]);
+    }
+    CHECK(min_special >= 0.25, "the thread, the marks or the target are only %.3f from the colour of a wall", min_special);
+    printf("palette: the four shades of a wall are at least %.3f apart (colours of the directions) and %.3f (one colour), the shades between them %.3f; the thread, the marks and the target are at least %.3f from any wall\n",
+           fmin(fmin(min_roles[0], min_roles[1]), min_roles[2]), fmin(fmin(min_roles[3], min_roles[4]), fmin(min_roles[5], min_roles[6])),
+           fmin(fmin(fmin(min_between[0], min_between[1]), fmin(min_between[2], min_between[3])), fmin(fmin(min_between[4], min_between[5]), min_between[6])), min_special);
+
+    n = orientations(ori);
+    for (z = 0; z < (int)(sizeof sizes / sizeof sizes[0]); z++)
+        for (seed = 1; seed <= 4; seed++) {
+            MAZE *maze = m3d_new(sizes[z][0], sizes[z][1], sizes[z][2], MAZE_ANYWHERE, seed & 1, 300 + 7 * seed + z);
+            int t;
+            if (!maze) continue;
+            /* some rooms are marked, and the thread is on in some of the pictures */
+            for (t = 0; t < maze->xx * maze->yy * maze->zz / 5; t++) {
+                int x, y, zz, room;
+                do { x = rnd(maze->xx); y = rnd(maze->yy); zz = rnd(maze->zz); room = m3d_room(maze, x, y, zz); } while (room < 0 || (room & MAZE_ROOM_UNBUILT));
+                m3d_setpos(maze, x, y, zz, ori[rnd(n)], 0, -1, -1);
+                m3d_move(maze, MAZE_MARK);
+            }
+            if (seed % 2 == 0) m3d_setmode(maze, 4);
+            for (t = 0; t < 14; t++) {
+                int x, y, zz, room, d;
+                MAZEVIEW view;
+                m3dr_cam cam;
+                char what[160];
+                do { x = rnd(maze->xx); y = rnd(maze->yy); zz = rnd(maze->zz); room = m3d_room(maze, x, y, zz); } while (room < 0 || (room & MAZE_ROOM_UNBUILT));
+                d = ori[rnd(n)];
+                if (m3d_setpos(maze, x, y, zz, d, 0, -1, -1) != 0) { CHECK(0, "setpos"); continue; }
+                m3d_view(maze, &view);
+                sprintf(what, "%dx%dx%d seed %d (%d,%d,%d) ori %02x", sizes[z][0], sizes[z][1], sizes[z][2], seed, x, y, zz, d);
+                /* the standard eye */
+                walls_picture(r, maze, &view, NULL, seed % 2 == 0, what);
+                /* an eye that looks about */
+                {
+                    double yaw = pose_angle(), pitch = pose_angle(), roll = pose_angle();
+                    if (rnd(3) == 0) roll = 0;
+                    if (rnd(3) == 0) pitch = 0;
+                    m3dr_cam_look(&cam, yaw * M_PI / 180, pitch * M_PI / 180, roll * M_PI / 180);
+                    sprintf(what + strlen(what), " yaw %.2f pitch %.2f roll %.2f", yaw, pitch, roll);
+                    walls_picture(r, maze, &view, &cam, seed % 2 == 0, what);
+                    looks++;
+                }
+                /* an eye that walks on */
+                {
+                    int nf = steps_free(maze, x, y, zz, d, 0, 6);
+                    double w = nf > 0 ? (int)rnd(1000) / 1000.0 * nf : (int)rnd(1000) / 1000.0;
+                    int shift = (int)floor(w);
+                    MAZEVIEW v2;
+                    if (m3d_setpos(maze, x, y, zz, d, 0, -1, -1) != 0) { CHECK(0, "setpos"); continue; }
+                    m3d_view(maze, &view);
+                    v2 = view;
+                    if (shift > nf) continue;
+                    v2.x += shift * cdx[view.compass[MAZE_D_F]];
+                    v2.y += shift * cdy[view.compass[MAZE_D_F]];
+                    v2.z += shift * cdz[view.compass[MAZE_D_F]];
+                    m3dr_cam_walk(&cam, w - shift);
+                    sprintf(what, "%dx%dx%d seed %d (%d,%d,%d) ori %02x walk %.3f", sizes[z][0], sizes[z][1], sizes[z][2], seed, x, y, zz, d, w);
+                    walls_picture(r, maze, &v2, &cam, seed % 2 == 0, what);
+                    walks++;
+                }
+            }
+            m3d_free(maze);
+        }
+    printf("%ld pictures (each with the %d choices; %d from an eye that looks about, %d from one that walks), %ld polygons of walls (%ld of them with a shade between the four roles), %ld others\n",
+           walls_pictures, N_SCHEMES, looks, walks, walls_polys, walls_between, walls_other);
+    CHECK(walls_polys > 5000 && walls_between > 500 && walls_other > 500, "too little was seen to say anything");
+    m3dr_free(r);
+}
+
 static void do_perf(void)
 {
     static const int sizes[][3] = { { 20, 20, 20 }, { 60, 60, 60 }, { 200, 200, 4 }, { 100, 100, 100 } };
-    M3DR *r = m3dr_new();
+    M3DR *r = new_renderer();
     int z, dbl;
     for (z = 0; z < 4; z++)
         for (dbl = 0; dbl < 2; dbl++) {
@@ -1043,10 +1287,11 @@ static void do_perf(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { printf("usage: m3dview ray|camray|quarter|edges|frames|png|cam|perf ...\n"); return 2; }
+    if (argc < 2) { printf("usage: m3dview ray|camray|quarter|edges|walls|frames|png|cam|perf ...\n"); return 2; }
     if (!strcmp(argv[1], "ray")) do_ray(argc - 2, argv + 2);
     else if (!strcmp(argv[1], "frames")) do_frames();
     else if (!strcmp(argv[1], "edges")) do_edges();
+    else if (!strcmp(argv[1], "walls")) do_walls();
     else if (!strcmp(argv[1], "png")) do_png(argc - 2, argv + 2);
     else if (!strcmp(argv[1], "cam")) do_cam(argc - 2, argv + 2);
     else if (!strcmp(argv[1], "camray")) do_camray(argc - 2, argv + 2);

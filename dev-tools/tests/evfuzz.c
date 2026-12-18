@@ -5,7 +5,9 @@
  * restart, Solve, next step, text format, serialise/deserialise, new game from the same id.
  *   EVPREFS="view:1"   sets these preferences of the game (keyword:number, for a choice the number of the choice
  *                      from 0, for a boolean 0 or 1) after every new game, and EVPREFS="random" toggles preferences
- *                      at random in between the events, so that both pictures of Maze 3D are played.
+ *                      at random in between the events, so that both pictures of Maze 3D are played
+ *                      (EVPREFS="view:1,walls:3,random": the keywords may be put together).  A keyword that the game
+ *                      does not have, or a number that is not one of the choices, stops the run.
  *   EVDRAG=n           n percent of the events are a gesture of the finger instead: a press, up to 40 drags (a straight
  *                      line or a wander) with ticks of the timer in between, a release (mostly where the finger is, sometimes
  *                      somewhere else, sometimes none, so that the next touch comes with this one still down) and ticks of the
@@ -156,7 +158,19 @@ static void size_window(midend *me, int *w, int *h)
     chk_w = *w; chk_h = *h;
 }
 
-/* the preferences of the game (EVPREFS): "kw:n,kw:n" are set, "random" sets one of them to a random value now and then */
+/* the number of choices of a choice preference (its choicenames start with the separator) */
+static int count_choices(const char *p)
+{
+    int count = 0;
+    if (*p) { char d = *p; for (; *p; p++) if (*p == d) count++; }
+    return count;
+}
+
+/*
+ * the preferences of the game (EVPREFS): "kw:n,kw:n" are set, "random" sets one of them to a random value now and then.
+ * A keyword that the game does not have, a number that is not one of its choices and a setting that is not understood
+ * are mistakes of the run (the run stops: a preference that is not set would be a run that tests something else).
+ */
 static int evprefs_random;
 static void set_prefs_from(midend *me, const char *list)
 {
@@ -168,13 +182,21 @@ static void set_prefs_from(midend *me, const char *list)
         if (!strcmp(tok, "random")) evprefs_random = 1;
         else if (sscanf(tok, "%63[^:]:%d", kw, &val) == 2) {
             config_item *cfg = midend_get_config(me, CFG_PREFS, &title), *it;
+            int found = 0;
             for (it = cfg; it && it->type != C_END; it++)
                 if (it->kw && !strcmp(it->kw, kw)) {
-                    if (it->type == C_CHOICES) it->u.choices.selected = val;
-                    else if (it->type == C_BOOLEAN) it->u.boolean.bval = val != 0;
+                    found = 1;
+                    if (it->type == C_CHOICES) {
+                        if (val < 0 || val >= count_choices(it->u.choices.choicenames)) {
+                            fprintf(stderr, "EVPREFS: %s:%d - the preference has %d choices (0 .. %d)\n", kw, val, count_choices(it->u.choices.choicenames), count_choices(it->u.choices.choicenames) - 1);
+                            exit(2);
+                        }
+                        it->u.choices.selected = val;
+                    } else if (it->type == C_BOOLEAN) it->u.boolean.bval = val != 0;
                 }
+            if (!found) { fprintf(stderr, "EVPREFS: the game has no preference with the keyword \"%s\"\n", kw); exit(2); }
             if (cfg) { midend_set_config(me, CFG_PREFS, cfg); free_cfg(cfg); sfree(title); }
-        }
+        } else { fprintf(stderr, "EVPREFS: \"%s\" is not keyword:number or random\n", tok); exit(2); }
         tok = comma ? comma + 1 : NULL;
     }
     free(copy);
@@ -189,9 +211,7 @@ static void random_pref(midend *me)
     if (n) {
         it = &cfg[rnd(n)];
         if (it->type == C_CHOICES) {
-            const char *p = it->u.choices.choicenames;
-            int count = 0;
-            if (*p) { char d = *p; for (; *p; p++) if (*p == d) count++; }
+            int count = count_choices(it->u.choices.choicenames);
             if (count) it->u.choices.selected = rnd(count);
         } else if (it->type == C_BOOLEAN) it->u.boolean.bval = rnd(2);
         midend_set_config(me, CFG_PREFS, cfg);

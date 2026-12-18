@@ -1042,9 +1042,10 @@ static void test_defaults(void)
     w->ui = GAMESYM.new_ui(w->s);
     cfg = GAMESYM.get_prefs(w->ui);
     CHECK(cfg[0].u.choices.selected == 1, "the view that the game starts with is %d, not Real 3D", cfg[0].u.choices.selected);
-    CHECK(cfg[1].u.choices.selected == 0, "the information that the game starts with is %d, not Automatic", cfg[1].u.choices.selected);
-    CHECK(cfg[2].u.choices.selected == D_LOOK, "the drag that the game starts with is %d, not Look", cfg[2].u.choices.selected);
-    CHECK(cfg[3].u.choices.selected == DIR_FINGER && cfg[4].u.choices.selected == A_ALL, "direction %d, animation %d", cfg[3].u.choices.selected, cfg[4].u.choices.selected);
+    CHECK(cfg[1].u.choices.selected == 0, "the walls that the game starts with are %d, not the colours of the directions", cfg[1].u.choices.selected);
+    CHECK(cfg[2].u.choices.selected == 0, "the information that the game starts with is %d, not Automatic", cfg[2].u.choices.selected);
+    CHECK(cfg[3].u.choices.selected == D_LOOK, "the drag that the game starts with is %d, not Look", cfg[3].u.choices.selected);
+    CHECK(cfg[4].u.choices.selected == DIR_FINGER && cfg[5].u.choices.selected == A_ALL, "direction %d, animation %d", cfg[4].u.choices.selected, cfg[5].u.choices.selected);
     free_cfg(cfg);
 
     /* straight up and straight down, from the middle: one quarter turn up or down, no step */
@@ -1108,14 +1109,15 @@ static void test_defaults(void)
 
 static void test_prefs(void)
 {
-    static const char *const names[] = { "View", "Information", "Drag (Real 3D)", "Drag direction", "Animation (Real 3D)" };
-    static const char *const kws[] = { "view", "panel", "dragmode", "dragdir", "anim" };
-    static const int nchoice[] = { 2, 3, 3, 2, 3 };
+    static const char *const names[] = { "View", "Walls (Real 3D)", "Information", "Drag (Real 3D)", "Drag direction", "Animation (Real 3D)" };
+    static const char *const kws[] = { "view", "walls", "panel", "dragmode", "dragdir", "anim" };
+    static const int nchoice[] = { 2, 5, 3, 3, 2, 3 };
+    enum { C_VIEW, C_WALLS, C_PANEL, C_DRAG, C_DRAGDIR, C_ANIM, NCFG };
     struct world *w = new_world("5x5x5cws", "prefs", 1, D_WALK, DIR_FINGER, A_ALL, 1);
     config_item *cfg = GAMESYM.get_prefs(w->ui);
     int i, v;
     for (i = 0; cfg[i].type != C_END; i++) {
-        CHECK(i < 5 && strcmp(cfg[i].name, names[i]) == 0 && strcmp(cfg[i].kw, kws[i]) == 0, "preference %d is \"%s\" (%s)", i, cfg[i].name, cfg[i].kw);
+        CHECK(i < NCFG && strcmp(cfg[i].name, names[i]) == 0 && strcmp(cfg[i].kw, kws[i]) == 0, "preference %d is \"%s\" (%s)", i, cfg[i].name, cfg[i].kw);
         CHECK(cfg[i].type == C_CHOICES, "preference %d is not a choice", i);
         {
             /* the names and the keywords are lists (the first character of each is the separator) with as many items as there are choices */
@@ -1126,9 +1128,9 @@ static void test_prefs(void)
             CHECK(na == nchoice[i] && nb == nchoice[i], "preference %s: %d names, %d keywords, wanted %d", names[i], na, nb, nchoice[i]);
         }
     }
-    CHECK(i == 5, "%d preferences", i);
+    CHECK(i == NCFG, "%d preferences", i);
     /* every value of every preference goes in and comes out; a touch that was going on, and a pose, are over */
-    for (i = 0; i < 5; i++) for (v = 0; v < nchoice[i]; v++) {
+    for (i = 0; i < NCFG; i++) for (v = 0; v < nchoice[i]; v++) {
         config_item *c2;
         struct result r;
         wb_ui(w->ui, 1, D_WALK, DIR_FINGER, A_ALL);
@@ -1145,13 +1147,16 @@ static void test_prefs(void)
         CHECK(c2[i].u.choices.selected == v, "preference %s: set %d, got %d", names[i], v, c2[i].u.choices.selected);
         free_cfg(c2);
     }
-    /* a value that is not one of the choices is taken as the default (the finger looks) */
-    cfg[4].u.choices.selected = 9;
-    cfg[2].u.choices.selected = 9;
+    /* a value that is not one of the choices is taken as the default (the finger looks, the walls have the colours of their directions) */
+    cfg[C_ANIM].u.choices.selected = 9;
+    cfg[C_DRAG].u.choices.selected = 9;
+    cfg[C_WALLS].u.choices.selected = 9;
+    cfg[C_PANEL].u.choices.selected = -3;
     GAMESYM.set_prefs(w->ui, cfg);
     free_cfg(cfg);
     cfg = GAMESYM.get_prefs(w->ui);
-    CHECK(cfg[4].u.choices.selected == A_ALL && cfg[2].u.choices.selected == D_LOOK, "garbage in the preferences: %d %d", cfg[4].u.choices.selected, cfg[2].u.choices.selected);
+    CHECK(cfg[C_ANIM].u.choices.selected == A_ALL && cfg[C_DRAG].u.choices.selected == D_LOOK && cfg[C_WALLS].u.choices.selected == 0 && cfg[C_PANEL].u.choices.selected == 0,
+          "garbage in the preferences: %d %d %d %d", cfg[C_ANIM].u.choices.selected, cfg[C_DRAG].u.choices.selected, cfg[C_WALLS].u.choices.selected, cfg[C_PANEL].u.choices.selected);
     free_cfg(cfg);
     free_world(w);
     printf("preferences: %d checks, %d failures\n", checks, failures);
