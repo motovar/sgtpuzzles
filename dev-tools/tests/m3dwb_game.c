@@ -101,6 +101,26 @@ void wb_camera(game_state *s, const game_ui *ui, double eye[3], double axes[3][3
     }
 }
 
+/* for m3dflash.c: a drawstate that has its renderer, the redraw of the game, and where the flash of the target is */
+game_drawstate *wb_real_ds(drawing *dr, const game_state *s, int tilesize)
+{
+    game_drawstate *ds = game_new_drawstate(dr, s);
+    game_set_size(dr, ds, NULL, tilesize);
+    return ds;
+}
+void wb_free_real_ds(drawing *dr, game_drawstate *ds) { game_free_drawstate(dr, ds); }
+void wb_redraw(drawing *dr, game_drawstate *ds, const game_state *s, const game_ui *ui, double animtime)
+{
+    game_redraw(dr, ds, NULL, s, 1, ui, (float)animtime, 0.0F);
+}
+/* where the flash is (in the units of the 450 x 450 picture) and how big; the result is whether there is one */
+int wb_flash(const game_drawstate *ds, int *x, int *y, int *r)
+{
+    *x = ds->targx; *y = ds->targy; *r = 225 - ds->targrad;
+    return ds->targrad != 0;
+}
+void wb_flash_reset(game_drawstate *ds) { ds->targrad = 0; ds->targx = ds->targy = 225; }
+
 /* the numbers of the game that the test has to know (the order is the one that m3ddrag.c reads them in) */
 double wb_const(int which)
 {

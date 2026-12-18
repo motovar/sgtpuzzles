@@ -1045,18 +1045,35 @@ static void test_defaults(void)
     CHECK(cfg[1].u.choices.selected == 0, "the walls that the game starts with are %d, not the colours of the directions", cfg[1].u.choices.selected);
     CHECK(cfg[2].u.choices.selected == 0, "the information that the game starts with is %d, not Automatic", cfg[2].u.choices.selected);
     CHECK(cfg[3].u.choices.selected == D_LOOK, "the drag that the game starts with is %d, not Look", cfg[3].u.choices.selected);
-    CHECK(cfg[4].u.choices.selected == DIR_FINGER && cfg[5].u.choices.selected == A_ALL, "direction %d, animation %d", cfg[4].u.choices.selected, cfg[5].u.choices.selected);
+    CHECK(cfg[4].u.choices.selected == DIR_PICTURE && cfg[5].u.choices.selected == A_ALL,
+          "the drag direction that the game starts with is %d, not the picture that follows the finger (animation %d)", cfg[4].u.choices.selected, cfg[5].u.choices.selected);
     free_cfg(cfg);
 
-    /* straight up and straight down, from the middle: one quarter turn up or down, no step */
+    /*
+     * straight up and straight down, from the middle: one quarter turn up or down, no step.  The picture goes with the finger
+     * (as in a panorama): a drag down moves the picture down, and the view looks up; a drag up looks down
+     */
     for (v = 0; v < 2; v++) {
         struct touch t;
         struct result r;
         char want[8];
         t.x0 = 225; t.y0 = v ? 120 : 330; t.ex = 0; t.ey = v ? 10 : -10; t.n = 20; t.dt = 0.016; t.t0 = 1.0; t.rest = 1.0;
         r = play(w, &t, NULL);
-        expect_string(0, v ? -1 : 1, 0, want);
+        expect_string(0, v ? 1 : -1, 0, want);
         CHECK(r.kind == '!' && r.move && strcmp(r.move, want) == 0, "a drag %s from the middle made '%c' \"%s\", wanted \"%s\"", v ? "down" : "up", r.kind, r.move ? r.move : "", want);
+        drop(&r);
+        CHECK(!wb_ui_down(w->ui), "the finger is down");
+        wb_set_pose(w->ui, 0, 0, 0, 0);
+    }
+    /* straight right and straight left: the picture moves with the finger, so a drag to the right turns the view to the left, and a drag to the left to the right */
+    for (v = 0; v < 2; v++) {
+        struct touch t;
+        struct result r;
+        char want[8];
+        t.x0 = v ? 330 : 120; t.y0 = 225; t.ex = v ? -10 : 10; t.ey = 0; t.n = 20; t.dt = 0.016; t.t0 = 1.0; t.rest = 1.0;
+        r = play(w, &t, NULL);
+        expect_string(v ? 1 : -1, 0, 0, want);
+        CHECK(r.kind == '!' && r.move && strcmp(r.move, want) == 0, "a drag to the %s from the middle made '%c' \"%s\", wanted \"%s\"", v ? "left" : "right", r.kind, r.move ? r.move : "", want);
         drop(&r);
         CHECK(!wb_ui_down(w->ui), "the finger is down");
         wb_set_pose(w->ui, 0, 0, 0, 0);
@@ -1110,7 +1127,7 @@ static void test_defaults(void)
 static void test_prefs(void)
 {
     static const char *const names[] = { "View", "Walls (Real 3D)", "Information", "Drag (Real 3D)", "Drag direction", "Animation (Real 3D)" };
-    static const char *const kws[] = { "view", "walls", "panel", "dragmode", "dragdir", "anim" };
+    static const char *const kws[] = { "view", "walls", "panel", "dragmode", "dragfollow", "anim" };
     static const int nchoice[] = { 2, 5, 3, 3, 2, 3 };
     enum { C_VIEW, C_WALLS, C_PANEL, C_DRAG, C_DRAGDIR, C_ANIM, NCFG };
     struct world *w = new_world("5x5x5cws", "prefs", 1, D_WALK, DIR_FINGER, A_ALL, 1);
@@ -1147,16 +1164,18 @@ static void test_prefs(void)
         CHECK(c2[i].u.choices.selected == v, "preference %s: set %d, got %d", names[i], v, c2[i].u.choices.selected);
         free_cfg(c2);
     }
-    /* a value that is not one of the choices is taken as the default (the finger looks, the walls have the colours of their directions) */
+    /* a value that is not one of the choices is taken as the default (the finger looks and the picture goes with it, the walls have the colours of their directions) */
     cfg[C_ANIM].u.choices.selected = 9;
+    cfg[C_DRAGDIR].u.choices.selected = 9;
     cfg[C_DRAG].u.choices.selected = 9;
     cfg[C_WALLS].u.choices.selected = 9;
     cfg[C_PANEL].u.choices.selected = -3;
     GAMESYM.set_prefs(w->ui, cfg);
     free_cfg(cfg);
     cfg = GAMESYM.get_prefs(w->ui);
-    CHECK(cfg[C_ANIM].u.choices.selected == A_ALL && cfg[C_DRAG].u.choices.selected == D_LOOK && cfg[C_WALLS].u.choices.selected == 0 && cfg[C_PANEL].u.choices.selected == 0,
-          "garbage in the preferences: %d %d %d %d", cfg[C_ANIM].u.choices.selected, cfg[C_DRAG].u.choices.selected, cfg[C_WALLS].u.choices.selected, cfg[C_PANEL].u.choices.selected);
+    CHECK(cfg[C_ANIM].u.choices.selected == A_ALL && cfg[C_DRAG].u.choices.selected == D_LOOK && cfg[C_WALLS].u.choices.selected == 0 && cfg[C_PANEL].u.choices.selected == 0 &&
+          cfg[C_DRAGDIR].u.choices.selected == DIR_PICTURE,
+          "garbage in the preferences: %d %d %d %d %d", cfg[C_ANIM].u.choices.selected, cfg[C_DRAG].u.choices.selected, cfg[C_WALLS].u.choices.selected, cfg[C_PANEL].u.choices.selected, cfg[C_DRAGDIR].u.choices.selected);
     free_cfg(cfg);
     free_world(w);
     printf("preferences: %d checks, %d failures\n", checks, failures);

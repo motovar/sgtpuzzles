@@ -3,13 +3,15 @@
  * the game starts with when there are none, and what the preferences do to the picture.
  *
  *   - a game that has no saved preferences starts in the Real 3D view, the colour of a wall goes by its direction
- *     (Walls: By direction), the finger looks around (Drag: Look), the picture follows the finger, the information is
- *     where the room says (Automatic), the moves settle (Animation: All moves);
- *   - a file that was saved by the version that started with Look and walk ("drag=walk") is read without a fault: the
- *     keyword Drag is "dragmode" now, so that line is skipped (as the keyword of another version is) and the finger
- *     goes on looking; all the other lines of it count (a View, an Information, a Drag direction, an Animation that
- *     the player chose are kept); a file that was saved before there was a choice of Walls has no line for it, and
- *     the walls keep the colours of their directions;
+ *     (Walls: By direction), the finger looks around (Drag: Look) and the picture goes with the finger (Drag direction:
+ *     the picture follows the finger: a drag to the right turns the view to the left), the information is where the
+ *     room says (Automatic), the moves settle (Animation: All moves);
+ *   - a file that was saved by the version that started with Look and walk ("drag=walk", and the direction that the
+ *     view went where the finger went: "dragdir=finger") is read without a fault: the keywords of Drag and of Drag
+ *     direction are "dragmode" and "dragfollow" now, so those lines are skipped (as the keyword of another version is)
+ *     and the finger goes on looking, with the picture; all the other lines of it count (a View, an Information, an
+ *     Animation that the player chose are kept); a file that was saved before there was a choice of Walls has no line
+ *     for it, and the walls keep the colours of their directions;
  *   - what is saved now reads back the same, and "dragmode=walk" is Look and walk;
  *   - a value that is not known is a fault of the whole file (it is the midend that says so, and why the keyword of
  *     the old Drag is not given new values: a phone that has one of those saved would lose all its preferences);
@@ -107,11 +109,12 @@ static void test_defaults(void)
     CHECK(pref(me, "view") == V_3D, "the game does not start in the Real 3D view (view %d)", pref(me, "view"));
     CHECK(pref(me, "walls") == W_DIRECTION, "the walls do not have the colours of their directions by default (walls %d)", pref(me, "walls"));
     CHECK(pref(me, "dragmode") == D_LOOK, "the finger does not look around by default (dragmode %d)", pref(me, "dragmode"));
-    CHECK(pref(me, "dragdir") == DD_FINGER, "dragdir %d", pref(me, "dragdir"));
+    CHECK(pref(me, "dragfollow") == DD_PICTURE, "the picture does not follow the finger by default (dragfollow %d)", pref(me, "dragfollow"));
     CHECK(pref(me, "panel") == P_AUTO, "panel %d", pref(me, "panel"));
     CHECK(pref(me, "anim") == A_ALL, "anim %d", pref(me, "anim"));
-    CHECK(pref(me, "drag") == -1, "the old keyword \"drag\" is still a preference");
-    CHECK(strstr(text, "view=3d\n") != NULL && strstr(text, "walls=direction\n") != NULL && strstr(text, "dragmode=look\n") != NULL && strstr(text, "\ndrag=") == NULL && strncmp(text, "drag=", 5) != 0,
+    CHECK(pref(me, "drag") == -1 && pref(me, "dragdir") == -1, "an old keyword (\"drag\", \"dragdir\") is still a preference");
+    CHECK(strstr(text, "view=3d\n") != NULL && strstr(text, "walls=direction\n") != NULL && strstr(text, "dragmode=look\n") != NULL && strstr(text, "dragfollow=picture\n") != NULL &&
+          strstr(text, "\ndrag=") == NULL && strncmp(text, "drag=", 5) != 0 && strstr(text, "dragdir=") == NULL,
           "what is saved by default:\n%s", text);
     free(text);
     midend_free(me);
@@ -133,8 +136,10 @@ static void test_old_files(void)
         sprintf(text, "view=%s\npanel=%s\ndrag=%s\ndragdir=%s\nanim=%s\n", views[v], panels[p], drags[d], dirs[dd], anims[a]);
         err = load(me, text);
         CHECK(err == NULL, "an old file is a fault: %s\n%s", err ? err : "", text);
-        CHECK(pref(me, "view") == v && pref(me, "panel") == p && pref(me, "dragdir") == dd && pref(me, "anim") == a,
-              "an old file was not read: view %d panel %d dragdir %d anim %d, from\n%s", pref(me, "view"), pref(me, "panel"), pref(me, "dragdir"), pref(me, "anim"), text);
+        CHECK(pref(me, "view") == v && pref(me, "panel") == p && pref(me, "anim") == a,
+              "an old file was not read: view %d panel %d anim %d, from\n%s", pref(me, "view"), pref(me, "panel"), pref(me, "anim"), text);
+        /* (the same for the old Drag direction: the picture goes with the finger, whatever the old file says) */
+        CHECK(pref(me, "dragfollow") == DD_PICTURE, "the old Drag direction \"%s\" went to dragfollow %d", dirs[dd], pref(me, "dragfollow"));
         /* (the keyword of the old Drag counts for nothing: the finger looks, as it does where nothing is saved) */
         CHECK(pref(me, "dragmode") == D_LOOK, "the old Drag \"%s\" went to dragmode %d", drags[d], pref(me, "dragmode"));
         /* (there was no choice of Walls: the colours of the directions) */
@@ -161,14 +166,14 @@ static void test_roundtrip(void)
         char text[300], *back;
         midend *me = new_midend(), *me2 = new_midend();
         const char *err;
-        sprintf(text, "view=%s\nwalls=%s\ndragmode=%s\ndragdir=%s\nanim=%s\n", v ? "3d" : "classic", wall_kw[w], drags[d], dd ? "picture" : "finger", a == 0 ? "off" : a == 1 ? "drag" : "all");
+        sprintf(text, "view=%s\nwalls=%s\ndragmode=%s\ndragfollow=%s\nanim=%s\n", v ? "3d" : "classic", wall_kw[w], drags[d], dd ? "picture" : "finger", a == 0 ? "off" : a == 1 ? "drag" : "all");
         err = load(me, text);
         CHECK(err == NULL, "a file of now: %s\n%s", err ? err : "", text);
-        CHECK(pref(me, "view") == v && pref(me, "walls") == w && pref(me, "dragmode") == d && pref(me, "dragdir") == dd && pref(me, "anim") == a, "a file of now was not read:\n%s", text);
+        CHECK(pref(me, "view") == v && pref(me, "walls") == w && pref(me, "dragmode") == d && pref(me, "dragfollow") == dd && pref(me, "anim") == a, "a file of now was not read:\n%s", text);
         back = saved(me);
         err = load(me2, back);
         CHECK(err == NULL, "what the game saved is a fault: %s\n%s", err ? err : "", back);
-        CHECK(pref(me2, "view") == v && pref(me2, "walls") == w && pref(me2, "dragmode") == d && pref(me2, "dragdir") == dd && pref(me2, "anim") == a, "what the game saved did not read back:\n%s", back);
+        CHECK(pref(me2, "view") == v && pref(me2, "walls") == w && pref(me2, "dragmode") == d && pref(me2, "dragfollow") == dd && pref(me2, "anim") == a, "what the game saved did not read back:\n%s", back);
         free(back);
         midend_free(me);
         midend_free(me2);
@@ -184,6 +189,8 @@ static void test_unknown_value(void)
     const char *err = load(me, "view=classic\ndragmode=sideways\nanim=off\n");
     CHECK(err != NULL, "a value that is not known was taken");
     CHECK(pref(me, "view") == V_3D && pref(me, "anim") == A_ALL, "a file that has a fault was used in part (view %d anim %d)", pref(me, "view"), pref(me, "anim"));
+    err = load(me, "anim=off\ndragfollow=sideways\n");
+    CHECK(err != NULL && pref(me, "anim") == A_ALL, "a direction of the drag that is not known was taken (anim %d)", pref(me, "anim"));
     /* ... and the same for the walls: a colour that is not known, and the lines of the file before it do not count either */
     err = load(me, "walls=blue\nwalls=pink\n");
     CHECK(err != NULL, "a colour of the walls that is not known was taken");

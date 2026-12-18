@@ -83,7 +83,10 @@ with Pillow for the icons).
     other eyes (looking about at any angle, walking on up to a room, as the drag of a finger gives them: `m3dr_draw_cam`; 5183 pictures,
     42 million points: covered once, by the right wall, the first room there, none left to the fog); `m3dview cam <dir> ...` writes such
     pictures to look at (poses `y30p10`, `w0.4`, ...); `m3dview perf` finds the worst places in 8 mazes and times them
-    (and how many rooms are drawn); `m3dview png <dir> <x> <y> <z> <target> <double> <seed> [moves [solve]]` writes
+    (and how many rooms are drawn); every picture of `ray`, `camray`, `edges` and `walls` is also checked for the place of the target that the
+    renderer reports in `m3dr_info` (`target_seen` exactly when a polygon of the ball was made, a finite middle, a radius above zero: with
+    the eye turned away the ball can be in front of it and not in the picture, and the game kept a place for the flash that was not in it);
+    `m3dview png <dir> <x> <y> <z> <target> <double> <seed> [moves [solve]]` writes
     pictures (`PPM`, convert them) after moves f,b,l,r,u,d,c,a,t,m,h(hint). Of the whole game, in both views, look with
     `icons/icontool OUT.txt 600 8x8x8#7 pref:view:1 step step step` and `python3 icons/frame.py --zoom 1 OUT.png OUT.txt`
     (a space is the key that marks in this game, `5` walks forward; `pref:<keyword>:<number>` is an event of icontool).
@@ -100,19 +103,28 @@ with Pillow for the icons).
     `pose_compose` (after a move the eye is where it was: 100000 random moves with a pose on the picture, the jump is below
     1e-12 wherever the pose follows the move), the settling with a clock of the test, the three settings of Animation, keys and
     preferences during a drag, and `b/m3ddrag [n]` random touches with random preferences whose moves are made
-    (4.9 million checks for 20000; `ASAN=1` for the sanitizers); what the game starts with (Real 3D, a drag that only looks, taps
-    and buttons that walk) is checked in every direction of a drag from the middle and the edges.  `evfuzz` with
+    (4.9 million checks for 20000; `ASAN=1` for the sanitizers); what the game starts with (Real 3D, a drag that only looks and the picture that follows the finger - a drag to the right turns the view to the left,
+    a drag up looks down - taps and buttons that walk) is checked in every direction of a drag from the middle and the edges.  `evfuzz` with
     `EVPREFS="view:1,dragmode:2,anim:2"` (or `random`), `EVSIZE=360x640` and `EVDRAG=50` plays the settings and gestures through the midend
-    (the keyword of Drag is `dragmode`: `drag` was the one that a version that started with Look and walk saved).
+    (the keywords are `dragmode` for Drag and `dragfollow` for Drag direction: `drag` was the one that a version that started with Look and walk saved, and
+    `dragdir` the one of a version in which the view went where the finger goes).
   - `tests/m3dprefs.c` (build it with the game file `maze3d.c` like `evfuzz`: `sh nb.sh prog maze3d $JNI/extras-stppc2x/maze3d.c tests/m3dprefs.c m3dprefs
     -I$JNI/extras-stppc2x`, `XSRC` as for `m3drules`): the saved preferences read the way the front end reads them (`midend_load_prefs`): a game with
-    none starts in the Real 3D view with a finger that looks and walls that have the colours of their directions; the files of the earlier version (all 108
-    combinations of its values, the old `drag=` line in them, no `walls=`) are read without a fault, the old line is skipped and all the others count; what
+    none starts in the Real 3D view with a finger that looks, a picture that follows it and walls that have the colours of their directions; the files of the earlier version (all 108
+    combinations of its values, the old `drag=` and `dragdir=` lines in them, no `walls=`) are read without a fault, the old lines are skipped (the picture follows the finger
+    whatever they said) and all the others count; what
     the game saves reads back (180 combinations, all five choices of Walls); a value that is not
     known (`walls=pink`) makes the midend refuse the whole file (the reason why no value of a saved preference may be taken away, and a new keyword is how a
     default is changed); and the pictures that the game draws are recorded through a drawing API of the test (`draw_polygon` of the polygons): with Walls: By direction
     the walls have the three hues of the directions, with Grey, Brick, Green or Blue they have the one hue of the choice (6 games, 5 choices, found in the numbers of
     the palette that the renderer made), and the Classic view uses no colour of the 3D palette whatever the choice is.
+  - `tests/m3dflash.c` (built like `m3ddrag`: `sh nb.sh prog maze3d tests/m3dwb_game.c tests/m3dflash.c m3dflash -I$JNI/extras-stppc2x`, `XSRC` as for
+    `m3drules`): the flash of the target, drawn through the game with a drawing API of the test: Real 3D at three sizes of the picture (450, 300, 701) in 4
+    mazes, 24 ways of facing in random rooms, random turns, tilts and rolls of the eye (1689 pictures with the target seen, in 698 of them the middle of the ball is
+    outside the picture), and Classic: the place that the game keeps (0 to 450, the radius 1 to 224), the flash over the picture that is there and the one over a
+    picture that is drawn again for a pose (one circle, inside a clip that is the whole picture, the middle in the picture) and what is told to have changed
+    (a rectangle inside the picture): 11374 checks, none failed (`ASAN=1` for the sanitizers). It fails on the game as it was - no limit of the place 660
+    times, no clip 3837 circles outside it, no cut of the rectangle 898 - which is how it was tried.
   - `tests/m3dpath.c` (build it like `m3dview`): the keys that take one from the start of a game to a given room and way of
     facing - for looking at a picture that somebody saw: `m3dpath x y z target double seed px py pz ori` prints the game ID
     and `key:NN ...` for `icons/icontool` (a shortest way, by a breadth first search over rooms and orientations).

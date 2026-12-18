@@ -95,6 +95,24 @@ static void rec_line(void *ctx, double x1, double y1, double x2, double y2, doub
     p->x1 = x1; p->y1 = y1; p->x2 = x2; p->y2 = y2; p->width = width; p->colour = colour;
 }
 
+/*
+ * What the picture says about the target (m3dr_info): the target is "seen" if, and only if, some of its ball is in the picture (a polygon
+ * with what == M3DR_TARGET was made), and then its middle and its size are numbers.  (The game keeps where the ball was seen for the flash
+ * when the target is reached.  The eye that looks to the side has the ball in front of it and not in the picture, and the renderer used to
+ * say that the target was seen, with a middle that was far outside the picture.)  Returns the number of faults.
+ */
+static long target_faults;
+static void check_info(const m3dr_info *info, const char *what)
+{
+    int i, polygons = 0;
+    for (i = 0; i < nprims; i++) if (!prims[i].is_line && prims[i].what == M3DR_TARGET) polygons++;
+    if (!!info->target_seen != (polygons > 0)) {
+        if (target_faults++ < 5) printf("  %s: the target is %s seen but %d polygons of the ball were made\n", what, info->target_seen ? "" : "not", polygons);
+    } else if (info->target_seen && !(isfinite(info->target_x) && isfinite(info->target_y) && isfinite(info->target_r) && info->target_r > 0)) {
+        if (target_faults++ < 5) printf("  %s: the ball of the target is at %g, %g with the radius %g\n", what, info->target_x, info->target_y, info->target_r);
+    }
+}
+
 /* The recorded primitives as lines of text that don't depend on the order of the primitives, of the corners of a polygon,
  * of the two ends of a line, or on the side (what) of the room that a polygon is: sorted */
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
@@ -348,6 +366,7 @@ static void check_picture_cam(MAZE *maze, const MAZEVIEW *view, const m3dr_cam *
     clear_prims();
     m3dr_draw_cam(r, maze, view, cam, 0, 0, &rec_sink, &info);
     pics++;
+    check_info(&info, what);
     if (info.truncated) { truncated_pics++; return; }	/* (the rays don't stop where it did) */
 
     /* (the points are not on the lines of a grid: two polygons of the same room that meet along a line would both
@@ -456,6 +475,7 @@ static void do_ray(int argc, char **argv)
            "%ld wrong, %ld covered twice, %ld not covered, %ld left to the fog; %.1f s\n",
            pics, truncated_pics, samples, compared, exact, wrong, overlaps, nothing, tolerated, now() - t0);
     CHECK(wrong == 0 && overlaps == 0 && nothing == 0, "the pictures do not agree with the rays");
+    CHECK(target_faults == 0, "the target of a picture is not what its ball says (%ld times)", target_faults);
     CHECK(compared > 1000, "too few points compared");
 }
 
@@ -563,6 +583,7 @@ static void do_camray(int argc, char **argv)
            "%ld wrong, %ld covered twice, %ld not covered, %ld missing the first room, %ld left to the fog; %.1f s\n",
            pics, looks, walks, skipped, truncated_pics, samples, compared, exact, wrong, overlaps, nothing, missed, tolerated, now() - t0);
     CHECK(wrong == 0 && overlaps == 0 && nothing == 0 && missed == 0, "the pictures do not agree with the rays");
+    CHECK(target_faults == 0, "the target of a picture is not what its ball says (%ld times)", target_faults);
     CHECK(compared > 1000, "too few points compared");
 }
 
@@ -973,6 +994,7 @@ static void do_edges(void)
             clear_prims();
             m3dr_draw(r, maze, &view, seed % 3 == 0 && !view.cell[0].target, 0, &rec_sink, &info);
             pics++;
+            check_info(&info, "edges");
             for (i = 0; i < nprims; i++) {
                 const struct prim *p = &prims[i];
                 if (!p->is_line) continue;
@@ -1095,6 +1117,7 @@ static void walls_picture(M3DR *r, MAZE *maze, const MAZEVIEW *view, const m3dr_
         m3dr_set_walls(r, s);
         clear_prims();
         m3dr_draw_cam(r, maze, view, &cam, thread_on, 0, &rec_sink, &info);
+        check_info(&info, what);
         pic[s] = snap();
         npic[s] = nprims;
     }
@@ -1248,6 +1271,7 @@ static void do_walls(void)
     printf("%ld pictures (each with the %d choices; %d from an eye that looks about, %d from one that walks), %ld polygons of walls (%ld of them with a shade between the four roles), %ld others\n",
            walls_pictures, N_SCHEMES, looks, walks, walls_polys, walls_between, walls_other);
     CHECK(walls_polys > 5000 && walls_between > 500 && walls_other > 500, "too little was seen to say anything");
+    CHECK(target_faults == 0, "the target of a picture is not what its ball says (%ld times)", target_faults);
     m3dr_free(r);
 }
 
