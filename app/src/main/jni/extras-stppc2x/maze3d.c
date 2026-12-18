@@ -51,7 +51,9 @@ enum { PANEL_AUTO, PANEL_BESIDE, PANEL_BELOW };
 /*
  * Dragging a finger over the picture (the preferences Drag, Drag direction and Animation, for the Real 3D view).
  *
- * The picture follows the finger.  The eye is moved from where the state that is shown has it by a "pose"
+ * The picture follows the finger (Drag direction, what the game starts with: drag right and the picture moves
+ * right, so the view turns left; drag up and the picture moves up, so the view looks down - as in a panorama;
+ * the other choice is that the view goes where the finger goes).  The eye is moved from where the state that is shown has it by a "pose"
  * (game_ui.pose): the finger turns the view (yaw: sideways) and tilts it (pitch: up and down) - that is what Drag
  * Look does and what the game starts with: a drag only looks around, walking is for a tap (the middle of the
  * picture, the button Fwd or Back).  Drag Look and walk is the older way (still there, for who likes it): an up and
@@ -159,7 +161,7 @@ struct game_ui {
 	int walls;	/* Walls (Real 3D): 0 the colour of a wall goes by its direction, 1 .. M3DR_WALLS - 1 one colour for all of them */
 	int panel;	/* Information: PANEL_AUTO, PANEL_BESIDE or PANEL_BELOW */
 	int drag;	/* Drag: DRAG_OFF, DRAG_LOOK (what the game starts with) or DRAG_WALK (Real 3D only) */
-	int dragdir;	/* Drag direction: DRAGDIR_FINGER or DRAGDIR_PICTURE */
+	int dragdir;	/* Drag direction: DRAGDIR_PICTURE (what the game starts with) or DRAGDIR_FINGER */
 	int anim;	/* Animation: ANIM_OFF, ANIM_DRAG or ANIM_ALL */
 
 	/* where the eye is, from the state that is shown (not saved: it is over with the touch) */
@@ -729,7 +731,7 @@ static game_ui *new_ui(const game_state *state)
    ui->walls = 0;
    ui->panel = PANEL_AUTO;
    ui->drag = DRAG_LOOK;
-   ui->dragdir = DRAGDIR_FINGER;
+   ui->dragdir = DRAGDIR_PICTURE;	/* (the picture goes with the finger: drag right, the view turns left; drag up, it looks down) */
    ui->anim = ANIM_ALL;
    return ui;
 }
@@ -789,8 +791,14 @@ static config_item *get_prefs(game_ui *ui)
 	ret[PREF_DRAG].u.choices.choicekws = ":off:look:walk";
 	ret[PREF_DRAG].u.choices.selected = ui->drag;
 
+	/*
+	 * (The keyword was "dragdir" when the view went where the finger goes unless the player chose otherwise.  The
+	 * picture goes with the finger now, and a phone that has the preferences saved has all of them saved, this one
+	 * too, so it would have kept the old direction: the keyword is a new one and what was saved under "dragdir" is
+	 * skipped, as for Drag above.  The values are not a new set of names for the old keyword, for the same reason.)
+	 */
 	ret[PREF_DRAGDIR].name = "Drag direction";
-	ret[PREF_DRAGDIR].kw = "dragdir";
+	ret[PREF_DRAGDIR].kw = "dragfollow";
 	ret[PREF_DRAGDIR].type = C_CHOICES;
 	ret[PREF_DRAGDIR].u.choices.choicenames = ":The view goes where the finger goes:The picture follows the finger";
 	ret[PREF_DRAGDIR].u.choices.choicekws = ":finger:picture";
@@ -818,7 +826,7 @@ static void set_prefs(game_ui *ui, const config_item *cfg)
 	if(ui->panel < PANEL_AUTO || ui->panel > PANEL_BELOW) ui->panel = PANEL_AUTO;
 	ui->drag = cfg[PREF_DRAG].u.choices.selected;
 	if(ui->drag < DRAG_OFF || ui->drag > DRAG_WALK) ui->drag = DRAG_LOOK;
-	ui->dragdir = cfg[PREF_DRAGDIR].u.choices.selected == 1 ? DRAGDIR_PICTURE : DRAGDIR_FINGER;
+	ui->dragdir = cfg[PREF_DRAGDIR].u.choices.selected == 0 ? DRAGDIR_FINGER : DRAGDIR_PICTURE;
 	ui->anim = cfg[PREF_ANIM].u.choices.selected;
 	if(ui->anim < ANIM_OFF || ui->anim > ANIM_ALL) ui->anim = ANIM_ALL;
 	/* (a touch that was going on is over, and so is what the picture was doing) */
