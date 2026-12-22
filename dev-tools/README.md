@@ -30,6 +30,27 @@ with Pillow for the icons).
   (`GamePlay.orientGameType` swaps `<number>x<number>` when the screen has the other orientation)? Build it as
   the game file's test (`nb.sh prog <game> <game.c> tests/orient.c orient_<game>`, without `-include extras-quiet.h`,
   which silences `printf`); `orient -x` is for the one game that is exempt (Decanting, `BackendName.isNotWidthByHeight`).
+* The "next step" of Sixteen, Netslide and Twiddle (the engine `shiftsearch.h` of the app):
+  - `tests/permhint.c` tests the engine alone, without the games (build it with `tests/empty.c` as the game file and `-I$JNI`:
+    `sh nb.sh prog sixteen tests/empty.c tests/permhint.c permhint -I$JNI`): `permhint <sx|ns|tw> <w> <h> <n> <nseeds> [scramble
+    moves] [first seed] [deviation %] [dups] [cross]` builds the permutation of every move itself (`sx` Sixteen, `ns` Netslide whose
+    centre row and column do not slide, `tw` Twiddle with blocks of n x n), scrambles a board with random moves (every second one by an odd
+    number of them, so that both parities of the permutation to undo are met), asks for hints and follows them until the board is solved, and
+    prints the number of hints, the time of the first hint and the worst hint (exit status 1 if a board was not solved). `deviation` is the
+    percentage of steps in which the player plays a random move instead of the hint (a few percent; with 30 the walk is nearly random),
+    `dups` k makes the target of k kinds of tile (like Netslide; Twiddle: rows of equal tiles), `cross` 1 asks for a hint for another
+    target with the plan cache of the first (a plan of another target must not be used). `sh tests/permhint_all.sh` runs about sixty
+    configurations (Sixteen 2x2 to 12x12, Netslide 2x2 to 9x9 also with 16 kinds of tile, Twiddle 2x2 to 8x8 and blocks of 2 to 5, with
+    deviations); `BIN=./b/permhint_asan` for the sanitizer build.
+  - `tests/permhint_mutants.py <shiftsearch.h> [workdir]` puts nine deliberate defects into the engine one at a time (no parity word, cheap
+    words that change the parity, no loop cutting, setup moves not undone, tiles that are placed disturbed, a plan cache that finds nothing or
+    ignores the target, ...) and runs a small matrix against each; all are caught except `rotation` and `orbit`, which only make plans longer
+    or the search slower.
+  - `tests/nshint.c` (game file `netslide.c`): `nshint <params, e.g. 5x5b1> <nseeds> [first seed] [deviation %]` plays real Netslide games
+    (with the aux info of the generator, as the app has it) through `game->hint` and checks that every move is `R<row>,+-1` or `C<col>,+-1`,
+    never on the centre row or column, and that the game is won. All presets and sizes from 2x2 to 8x8 with barriers and wrapping pass.
+  - `tests/smoke.c` for `sixteen`, `netslide` and `twiddle` does the same through the whole midend, preset by preset (Twiddle with orientable
+    tiles has no next step: those presets report "not available").
 * `tests/bintest.c`, `tests/moscotest.c`, `tests/dectest.c` - white-box tests of Binary,
   Mosco and Decanting: they `#include` the game source (build with `tests/empty.c` as the game file and
   `-I<game directory>`). `bintest <n> unit` also checks the geometry of the picture at every tile size and, with a
