@@ -61,6 +61,10 @@ You can configure whether the orientation of tiles matters. If you ask for an or
 You can ask for a limited shuffling operation to be performed on the grid. By default, Twiddle will shuffle the grid so much that any arrangement is about as probable as any other. You can override this by requesting a precise number of shuffling moves to be performed. Typically your aim is then to determine the precise set of shuffling moves and invert them exactly, so that you answer (say) a four-move shuffle with a four-move solution. Note that the more moves you ask for, the more likely it is that solutions shorter than the target length will turn out to be possible.
 </li>
 </ul>
+<h2><a name="S7.3"></a>7.3 <a name="i3"></a>Twiddle next step</h2>
+<p>
+<em>On Android,</em> <em>Show next step</em> makes one move for you, the turn of a block, that leads towards the solution (all the tiles in order; in the simplified puzzle all the 1s in the first row, all the 2s in the second, and so on). It is an ordinary move, which you can undo. The first time it works out a whole way to the solution (a fraction of a second on the usual sizes of grid; a 6x6 grid with blocks of 4x4 needs several hundred moves), and the next steps follow that way for as long as you stay on it; if you play something else, it works out a new way from where you are. When the grid is close to being solved the way is the shortest one. Otherwise it is longer than necessary: the tiles are put in their places one after another, using short sequences of turns that change nothing else. There is no next step for an orientable puzzle (every tile has a triangle): the game says so. On a very big grid the work may be too much, and the game then says that the board is too big for the next step.
+</p>
 
 <hr><address></address></body>
 </html>

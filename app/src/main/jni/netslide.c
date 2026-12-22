@@ -1859,33 +1859,56 @@ static int game_status(const game_state *state)
 #endif
 
 
-static char *ss_finish(int r, char **names, int nm, const char **error)
-{
-    if (r == -2) { *error = "Already solved"; return NULL; }
-    if (r < 0 || r >= nm) {
-        *error = "Search gave up; try undoing some moves";
-        return NULL;
-    }
-    return dupstr(names[r]);
-}
-
 extern const char *midend_hint_aux;
 
+/*
+ * The "show next step" hint: see shiftsearch.h.  It leads to the
+ * arrangement of the tiles that the generator made (the aux info), in which
+ * the network is connected.  The centre row and the centre column do not
+ * move, so the centre tile stays in the middle.
+ */
 static char *hint_game(const game_state *orig, const game_state *curr,
                        const char **error)
 {
-    int w = curr->width, h = curr->height, n = w*h, nm = 0, i, m, r;
-    char **names = snewn(2*(w+h), char *);
-    unsigned char **perm = snewn(2*(w+h), unsigned char *);
-    int *inv = snewn(2*(w+h), int);
-    unsigned char *start = snewn(n, unsigned char), *target = snewn(n, unsigned char);
+    static ps_cache plan;
+    int w = curr->width, h = curr->height, n = w*h, nm = 0, i, m, r, pass;
+    ps_model *M;
+    int *start, *target;
+    unsigned char *lab;
     char buf[40], *ret;
-    game_state *g;
     const char *aux = midend_hint_aux;
     if (!aux || aux[0] != 'S' || (int)strlen(aux) != n + 1) {
         *error = "Solution not known for this puzzle";
         return NULL;
     }
+    if (n > 65535 || (double)n * 2.0 * (w + h) > 6e6) {
+        *error = "The board is too big for the next step";
+        return NULL;
+    }
+    M = ps_model_new(n, 2*(w+h));
+    lab = snewn(n, unsigned char);
+    for (i = 0; i < w+h; i++) for (m = 0; m < 2; m++) {
+        bool col = (i >= h);
+        int line = col ? i - h : i, dir = m ? -1 : 1;
+        /* the centre row and column do not slide */
+        if (col ? line == curr->cx : line == curr->cy) continue;
+        sprintf(buf, "%c%d,%d", col ? 'C' : 'R', line, dir);
+        M->name[nm] = dupstr(buf);
+        for (r = 0; r < n; r++) M->perm[(size_t)nm*n + r] = 0;
+        /* two passes, for the low and the high byte of the number of the cell */
+        for (pass = 0; pass < 2; pass++) {
+            for (r = 0; r < n; r++) lab[r] = (r >> (8*pass)) & 255;
+            if (col) slide_col_int(w, h, lab, dir, line);
+            else slide_row_int(w, h, lab, dir, line);
+            for (r = 0; r < n; r++) M->perm[(size_t)nm*n + r] |= lab[r] << (8*pass);
+        }
+        nm++;
+    }
+    sfree(lab);
+    M->nm = nm;
+    M->gw = w; M->gh = h; M->torus = true;
+    ps_model_finish(M);
+    start = snewn(n, int); target = snewn(n, int);
     for (i = 0; i < n; i++) {
         int c = aux[i+1];
         if (c >= '0' && c <= '9') c -= '0';
@@ -1894,24 +1917,9 @@ static char *hint_game(const game_state *orig, const game_state *curr,
         target[i] = c;
         start[i] = curr->tiles[i];
     }
-    g = dup_game(curr);
-    for (i = 0; i < w+h; i++) for (m = 0; m < 2; m++) {
-        game_state *t;
-        sprintf(buf, "%c%d,%d", i < h ? 'R' : 'C', i < h ? i : i-h, m ? -1 : 1);
-        for (r = 0; r < n; r++) g->tiles[r] = r;
-        t = execute_move(g, buf);
-        names[nm] = dupstr(buf);
-        perm[nm] = snewn(n, unsigned char);
-        for (r = 0; r < n; r++) perm[nm][r] = t->tiles[r];
-        inv[nm] = nm ^ 1;
-        free_game(t);
-        nm++;
-    }
-    r = ss_search(n, start, target, nm, perm, inv, 3000000);
-    ret = ss_finish(r, names, nm, error);
-    for (i = 0; i < nm; i++) { sfree(names[i]); sfree(perm[i]); }
-    sfree(names); sfree(perm); sfree(inv); sfree(start); sfree(target);
-    free_game(g);
+    ret = ps_hint(M, start, target, &plan, error);
+    sfree(start); sfree(target);
+    ps_model_free(M);
     return ret;
 }
 
