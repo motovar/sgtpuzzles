@@ -3937,235 +3937,147 @@ static void game_print(drawing *dr, const game_state *state, const game_ui *ui,
 #endif
 
 
-/* ---- Next-step hint: BFS over pushes (player position normalised). ---- */
+/*
+ * ---- Next-step hint ----
+ *
+ * The solver of sokosolve.h searches over pushes and returns the whole way
+ * to the end of the level.  The way is kept together with the hash of the
+ * state before every one of its steps, so the following hints cost nothing
+ * as long as the player follows it (or comes back to a state on it).
+ */
+#include "sokosolve.h"
+
+#ifndef SOKOBAN_HINT_SECONDS
+#define SOKOBAN_HINT_SECONDS 3.0       /* the test programs may allow more */
+#endif
+#ifndef SOKOBAN_HINT_MB
+#define SOKOBAN_HINT_MB 96             /* memory of one search */
+#endif
+#ifndef SOKOBAN_HINT_WEIGHT
+#define SOKOBAN_HINT_WEIGHT 4          /* the weight of the estimate in the key */
+#endif
+
 static const int sk_dx[4] = {-1, 0, 1, 0}, sk_dy[4] = {0, -1, 0, 1};
 #define SK_MOVECH(d) ((char)('5' - 3*sk_dy[d] + sk_dx[d]))
 
-/* Flood-fill walkable region; prev[] = direction used to reach cell (-1 root, -2 unseen). */
-static int sk_flood(const game_state *s, int *prev, int *queue)
-{
-    int w = s->p.w, h = s->p.h, n = w*h, i, qh = 0, qt = 0, d;
-    game_state t = *s;
-    for (i = 0; i < n; i++) prev[i] = -2;
-    prev[s->py*w + s->px] = -1;
-    queue[qt++] = s->py*w + s->px;
-    while (qh < qt) {
-        int c = queue[qh++];
-        t.px = c % w; t.py = c / w;
-        for (d = 0; d < 4; d++) {
-            int nc;
-            if (move_type(&t, sk_dx[d], sk_dy[d]) != 0) continue;
-            nc = (t.py + sk_dy[d]) * w + t.px + sk_dx[d];
-            if (prev[nc] != -2) continue;
-            prev[nc] = d;
-            queue[qt++] = nc;
-        }
-    }
-    return qt;
-}
-
-static unsigned long long sk_hash(const game_state *s, int canon)
+/* The barrels and the player: what the way is looked up by. */
+static unsigned long long sk_hash(const game_state *s)
 {
     unsigned long long h = 1469598103934665603ULL;
     int i, n = s->p.w * s->p.h;
     for (i = 0; i < n; i++) { h ^= s->grid[i]; h *= 1099511628211ULL; }
-    h ^= (unsigned)canon; h *= 1099511628211ULL;
+    h ^= (unsigned)(1 + s->py * s->p.w + s->px); h *= 1099511628211ULL;
     h ^= h >> 29;
     return h ? h : 1;
 }
 
-static int sk_canon(const game_state *s, int *prev, int *queue)
-{
-    int qt = sk_flood(s, prev, queue), i, m = queue[0];
-    for (i = 0; i < qt; i++) if (queue[i] < m) m = queue[i];
-    return m;
-}
-
-#ifndef SK_MAXN
-#define SK_MAXN 120000
-#endif
-#ifndef SK_HCAP_BITS
-#define SK_HCAP_BITS 20
-#endif
-/* Simple deadlock: barrel off-target stuck in a wall corner. */
-static bool sk_dead(const game_state *s)
-{
-    int w = s->p.w, h = s->p.h, x, y;
-    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
-        int v = s->grid[y*w+x];
-        bool wl, wr, wu, wd;
-        if (!IS_BARREL(v) || IS_ON_TARGET(v)) continue;
-        wl = x == 0 || s->grid[y*w+x-1] == WALL;
-        wr = x == w-1 || s->grid[y*w+x+1] == WALL;
-        wu = y == 0 || s->grid[(y-1)*w+x] == WALL;
-        wd = y == h-1 || s->grid[(y+1)*w+x] == WALL;
-        if ((wl || wr) && (wu || wd)) return true;
-    }
-    return false;
-}
-static int sk_heur(const game_state *s)
-{
-    int w = s->p.w, h = s->p.h, n = w*h, i, j, tot = 0;
-    for (i = 0; i < n; i++) {
-        int v = s->grid[i], best = 1000;
-        if (!IS_BARREL(v) || IS_ON_TARGET(v)) continue;
-        for (j = 0; j < n; j++) {
-            int u = s->grid[j];
-            if ((u == TARGET || u == PIT || u == DEEP_PIT)) {
-                int d = abs(i%w - j%w) + abs(i/w - j/w);
-                if (d < best) best = d;
-            }
-        }
-        if (best == 1000) best = 0;
-        tot += best;
-    }
-    return tot;
-}
-#ifndef SOKOBAN_HINT_SECONDS
-#define SOKOBAN_HINT_SECONDS 6.0       /* the test programs may allow more */
-#endif
 static unsigned long long *sk_planh = NULL;
 static char *sk_planm = NULL;
 static int sk_plann = 0;
 
+static int sk_dir_of(char c)
+{
+    int d;
+    for (d = 0; d < 4; d++) if (SK_MOVECH(d) == c) return d;
+    return -1;
+}
+
 static char *hint_game(const game_state *orig, const game_state *curr,
                        const char **error)
 {
-    int w = curr->p.w, h = curr->p.h, n = w*h;
-    unsigned long long hh = sk_hash(curr, 1 + curr->py*w + curr->px);
-    int i, head, tail, hcap = 1 << SK_HCAP_BITS, found = -1;
-    game_state **nodes;
-    int *parent, *prev, *queue, *gcost, *heap, hn = 0, *key;
-    char **mv;
-    unsigned long long *hs;
-    char buf[2];
-    clock_t hint_t0;
+    int w = curr->p.w, h = curr->p.h, i, d, total, status = SKS_GAVEUP;
+    unsigned long long hh;
+    char *plan, buf[2];
+    sks_stats st;
+    game_state *c;
+    bool ok;
 
     if (curr->completed) {
         *error = "The puzzle is already solved";
         return NULL;
     }
-    for (i = 0; i < sk_plann; i++)
-        if (sk_planh[i] == hh) { buf[0] = sk_planm[i]; buf[1] = 0; return dupstr(buf); }
 
-    nodes = snewn(SK_MAXN, game_state *);
-    parent = snewn(SK_MAXN, int);
-    mv = snewn(SK_MAXN, char *);
-    hs = snewn(hcap, unsigned long long);
-    gcost = snewn(SK_MAXN, int); key = snewn(SK_MAXN, int); heap = snewn(SK_MAXN, int);
-    prev = snewn(n, int);
-    queue = snewn(n, int);
-    memset(hs, 0, hcap * sizeof(*hs));
-    nodes[0] = dup_game(curr); parent[0] = -1; mv[0] = NULL;
-    {
-        unsigned long long k = sk_hash(curr, sk_canon(curr, prev, queue));
-        unsigned p = k & (hcap-1);
-        hs[p] = k;
-    }
-    tail = 1; gcost[0] = 0; key[0] = 0; heap[hn++] = 0;
-    hint_t0 = clock();
-    while (hn > 0 && found < 0 &&
-           (double)(clock() - hint_t0) / CLOCKS_PER_SEC < SOKOBAN_HINT_SECONDS) {
-        game_state *s;
-        {   /* pop min key */
-            int top = heap[0], x = 0;
-            heap[0] = heap[--hn];
-            for (;;) {
-                int l = 2*x+1, r = l+1, m = x;
-                if (l < hn && key[heap[l]] < key[heap[m]]) m = l;
-                if (r < hn && key[heap[r]] < key[heap[m]]) m = r;
-                if (m == x) break;
-                { int t = heap[x]; heap[x] = heap[m]; heap[m] = t; }
-                x = m;
-            }
-            head = top;
-        }
-        s = nodes[head];
-        int qt = sk_flood(s, prev, queue), qi;
-        int *myprev = snewn(n, int);
-        int *myq = snewn(n, int);
-        memcpy(myprev, prev, n * sizeof(int));
-        memcpy(myq, queue, qt * sizeof(int));
-        for (qi = 0; qi < qt && found < 0; qi++) {
-            int c = myq[qi], d;
-            game_state t = *s;
-            t.px = c % w; t.py = c / w;
-            for (d = 0; d < 4 && found < 0; d++) {
-                game_state *ns; char m[2]; unsigned long long k; unsigned p;
-                int len = 0, cc = c, l2;
-                char *path;
-                if (move_type(&t, sk_dx[d], sk_dy[d]) != 1) continue;
-                m[0] = SK_MOVECH(d); m[1] = 0;
-                ns = execute_move(&t, m);
-                if (!ns) continue;
-                if (!ns->completed && sk_dead(ns)) { free_game(ns); continue; }
-                k = sk_hash(ns, sk_canon(ns, prev, queue));
-                p = k & (hcap-1);
-                while (hs[p] && hs[p] != k) p = (p+1) & (hcap-1);
-                if (hs[p] == k || tail >= SK_MAXN) { free_game(ns); continue; }
-                hs[p] = k;
-                /* walking path from s to c, then the push */
-                while (myprev[cc] >= 0) {
-                    int dd = myprev[cc];
-                    len++;
-                    cc = (cc / w - sk_dy[dd]) * w + cc % w - sk_dx[dd];
-                }
-                path = snewn(len + 2, char);
-                path[len+1] = 0; path[len] = m[0];
-                cc = c; l2 = len;
-                while (myprev[cc] >= 0) {
-                    int dd = myprev[cc];
-                    path[--l2] = SK_MOVECH(dd);
-                    cc = (cc / w - sk_dy[dd]) * w + cc % w - sk_dx[dd];
-                }
-                nodes[tail] = ns; parent[tail] = head; mv[tail] = path;
-                gcost[tail] = gcost[head] + 1;
-                key[tail] = gcost[tail] + 4 * sk_heur(ns);
-                if (ns->completed) found = tail;
-                {   int x = hn++;
-                    heap[x] = tail;
-                    while (x > 0 && key[heap[(x-1)/2]] > key[heap[x]]) {
-                        int t = heap[x]; heap[x] = heap[(x-1)/2]; heap[(x-1)/2] = t;
-                        x = (x-1)/2;
-                    }
-                }
-                tail++;
-            }
-        }
-        sfree(myprev); sfree(myq);
-    }
-    sfree(sk_planh); sfree(sk_planm); sk_planh = NULL; sk_planm = NULL; sk_plann = 0;
-    if (found >= 0) {
-        int t, total = 0, pos;
-        char *all;
-        for (t = found; parent[t] >= 0; t = parent[t]) total += strlen(mv[t]);
-        all = snewn(total + 1, char);
-        pos = total; all[pos] = 0;
-        for (t = found; parent[t] >= 0; t = parent[t]) {
-            int l = strlen(mv[t]);
-            pos -= l; memcpy(all + pos, mv[t], l);
-        }
-        sk_planh = snewn(total, unsigned long long);
-        sk_planm = all;
-        sk_plann = total;
-        {
-            game_state *c = dup_game(curr);
-            for (i = 0; i < total; i++) {
-                char m[2] = { all[i], 0 };
-                game_state *nx;
-                sk_planh[i] = sk_hash(c, 1 + c->py*w + c->px);
-                nx = execute_move(c, m);
-                free_game(c);
-                c = nx;
-                if (!c) { sk_plann = i + 1; break; }
-            }
-            if (c) free_game(c);
+    /* On the way found before? */
+    hh = sk_hash(curr);
+    for (i = 0; i < sk_plann; i++) {
+        if (sk_planh[i] != hh) continue;
+        d = sk_dir_of(sk_planm[i]);
+        if (d >= 0 && move_type(curr, sk_dx[d], sk_dy[d]) >= 0) {
+            buf[0] = sk_planm[i]; buf[1] = 0;
+            return dupstr(buf);
         }
     }
-    for (i = 0; i < tail; i++) { free_game(nodes[i]); sfree(mv[i]); }
-    sfree(nodes); sfree(parent); sfree(mv); sfree(hs); sfree(prev); sfree(queue); sfree(gcost); sfree(key); sfree(heap);
-    if (found < 0) {
-        *error = "Search gave up";
+    sfree(sk_planh); sfree(sk_planm);
+    sk_planh = NULL; sk_planm = NULL; sk_plann = 0;
+
+    plan = sks_solve(curr->grid, w, h, curr->px, curr->py, SOKOBAN_HINT_SECONDS,
+                     (size_t)SOKOBAN_HINT_MB << 20, SOKOBAN_HINT_WEIGHT, 1,
+                     &status, &st);
+
+    if (status == SKS_COMPLETE) {
+        /*
+         * Nothing is left to push: the level is complete, only the game
+         * does not know it before the next step.  Walk if there is
+         * somewhere to walk, else push something if that ends the level.
+         */
+        free(plan);
+        for (d = 0; d < 4; d++) {
+            if (move_type(curr, sk_dx[d], sk_dy[d]) == 0) {
+                buf[0] = SK_MOVECH(d); buf[1] = 0;
+                return dupstr(buf);
+            }
+        }
+        for (d = 0; d < 4; d++) {
+            if (move_type(curr, sk_dx[d], sk_dy[d]) == 1) {
+                game_state *ns;
+                buf[0] = SK_MOVECH(d); buf[1] = 0;
+                ns = execute_move(curr, buf);
+                ok = ns && ns->completed;
+                if (ns) free_game(ns);
+                if (ok) return dupstr(buf);
+            }
+        }
+        *error = "No step is possible";
+        return NULL;
+    }
+    if (status == SKS_UNSOLVABLE) {
+        free(plan);
+        *error = "This position cannot be solved; undo some moves";
+        return NULL;
+    }
+    if (status != SKS_SOLVED || !plan || !plan[0]) {
+        free(plan);
+        *error = "Search gave up; the position is too hard for the next step";
+        return NULL;
+    }
+
+    /*
+     * Keep the way, with the hash of the state before each of its steps; the
+     * way is played through the real rules, so that a way that does not end
+     * the level (it should not happen) is never used.
+     */
+    total = (int)strlen(plan);
+    sk_planh = snewn(total, unsigned long long);
+    sk_planm = snewn(total + 1, char);
+    memcpy(sk_planm, plan, total + 1);
+    sk_plann = total;
+    free(plan);
+    c = dup_game(curr);
+    for (i = 0; i < total && c; i++) {
+        char m[2];
+        game_state *nx;
+        m[0] = sk_planm[i]; m[1] = 0;
+        sk_planh[i] = sk_hash(c);
+        nx = execute_move(c, m);
+        free_game(c);
+        c = nx;
+    }
+    ok = c && c->completed;
+    if (c) free_game(c);
+    if (!ok) {
+        sfree(sk_planh); sfree(sk_planm);
+        sk_planh = NULL; sk_planm = NULL; sk_plann = 0;
+        *error = "The next step could not be found";
         return NULL;
     }
     buf[0] = sk_planm[0]; buf[1] = 0;
