@@ -38,7 +38,10 @@
  * does not do is usually done by a short one that makes other choices.  So
  * sks_solve runs a row of short searches, each expanding the children of a
  * state in another order (lengths 1 1 2 1 1 2 4 ... units, the Luby
- * sequence), until one of them finds the way.
+ * sequence), until one of them finds the way.  The winding levels of YASGen
+ * are the other way round, few boxes and a long way that only a long search
+ * reaches, so the short searches get a third of the time and one long search
+ * the rest.
  *
  * Levels with spare barrels, spare goals or pits (the pits are goals that
  * take one barrel and become floor, deep pits take any number) are searched
@@ -69,6 +72,7 @@ static long sks_dbg_bestpops;
 #endif
 
 #define SKS_UNIT        0.02            /* seconds: the unit of the lengths of the searches */
+#define SKS_SHORT       35              /* percent of the time for the short searches, the rest is one long search */
 #define SKS_STUCK       16              /* quarters of a push for a barrel without a push towards a goal */
 
 /* settings that the tests change (a cut switched off makes the search
@@ -76,6 +80,7 @@ static long sks_dbg_bestpops;
 static int sks_dbg_nofreeze = 0, sks_dbg_nodead = 0;
 static int sks_dbg_stuckp = SKS_STUCK;
 static double sks_dbg_unit = SKS_UNIT;
+static int sks_dbg_short = SKS_SHORT;
 
 typedef struct sks_stats {
     long pops, generated, closed, refined, dead, frozen, dups;
@@ -1105,9 +1110,13 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
     P = sks_prob_new(grid, w, h);
     if (!P) return NULL;
     for (run = 0; ; run++) {
-        double left = seconds - (double)(clock() - t0) / CLOCKS_PER_SEC, len;
+        double used = (double)(clock() - t0) / CLOCKS_PER_SEC, left = seconds - used, len;
+        double shorts = seconds * sks_dbg_short / 100.0 - used;      /* what the short searches may still use */
         if (run > 0 && left <= 0) break;
-        len = sks_dbg_unit * sks_luby(run + 1);
+        if (shorts > sks_dbg_unit / 2) {
+            len = sks_dbg_unit * sks_luby(run + 1);
+            if (len > shorts) len = shorts;
+        } else len = left;                   /* then one long search with the rest */
         if (len > left || left - len < sks_dbg_unit) len = left > 0 ? left : 0.001;
         plan = sks_run(P, grid, px, py, len, maxbytes, weight, matching,
                        (unsigned long long)run, &rstatus, &st);
