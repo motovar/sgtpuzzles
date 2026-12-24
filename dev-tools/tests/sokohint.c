@@ -20,7 +20,7 @@
  *       * barrel on a target, @ player, + player on a target, p pit, d deep
  *       pit), several separated by empty lines or lines with ;
  *
- * The environment: SKS_W (weight, 4), SKS_M (matching 1/0), SKS_MB (memory).
+ * The environment: SKS_W (weight in quarters of a push, 16), SKS_M (matching 1/0), SKS_MB (memory).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -194,7 +194,7 @@ static char *run_level(const level *L, runres *rr)
     int status = 0, bad = 0;
     double t0 = now();
     char *plan = sks_solve(L->g, L->w, L->h, L->px, L->py, g_seconds,
-                           (size_t)env_int("SKS_MB", 96) << 20, env_int("SKS_W", 4),
+                           (size_t)env_int("SKS_MB", 96) << 20, env_int("SKS_W", 16),
                            env_int("SKS_M", 1), &status, &rr->st);
     rr->sec = now() - t0;
     rr->status = status;
@@ -378,6 +378,25 @@ static int cmd_gen(int argc, char **argv)
             printf("%s#%d: %dx%d boxes %d: %s, %.3f s, pops %ld gen %ld, pushes %d steps %d verify %d%s\n",
                    pstr, seed0 + i, L->w, L->h, nbox, status_name(rr.status), rr.sec, rr.st.pops, rr.st.generated,
                    rr.pushes, rr.steps, rr.verify, rr.status == SKS_SOLVED && rr.verify < 0 ? "  *** WRONG PLAN ***" : "");
+#ifdef SKS_DEBUG
+        if (verbose >= 3 && rr.status == SKS_GAVEUP) {
+            int x, y, k2;
+            printf("   best state seen: estimate %d (popped %ld)\n", sks_dbg_besth, sks_dbg_bestpops);
+            for (y = 0; y < L->h; y++) {
+                for (x = 0; x < L->w; x++) {
+                    int c = y * L->w + x, v = L->g[c], ch;
+                    int isb = 0;
+                    for (k2 = 0; k2 < sks_dbg_bestn; k2++) if (sks_dbg_bestb[k2] == c) isb = 1;
+                    if (v == WALL) ch = '#';
+                    else if (isb) ch = (v == TARGET || IS_ON_TARGET(v)) ? '*' : '$';
+                    else if (v == TARGET || IS_ON_TARGET(v)) ch = '.';
+                    else ch = ' ';
+                    putchar(ch);
+                }
+                putchar('\n');
+            }
+        }
+#endif
         if (verbose)
             printf("   closed %ld refined %ld dead %ld frozen %ld dups %ld mem %.1f MB matching %d\n", rr.st.closed, rr.st.refined,
                    rr.st.dead, rr.st.frozen, rr.st.dups, rr.st.bytes / 1048576.0, rr.st.matching);
@@ -482,6 +501,8 @@ static int cmd_file(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    sks_dbg_stuckp = env_int("SKS_STUCKP", SKS_STUCK);
+    sks_dbg_unit = env_int("SKS_UNIT_MS", (int)(SKS_UNIT * 1000 + 0.5)) / 1000.0;
     sks_dbg_nofreeze = env_int("SKS_NOFREEZE", 0);
     sks_dbg_nodead = env_int("SKS_NODEAD", 0);
     if (argc >= 2 && !strcmp(argv[1], "rand")) return cmd_rand(argc, argv);

@@ -60,8 +60,9 @@ with Pillow for the icons).
     complete at the start is counted apart (the game notices only after a step). `sokohint gen <params, e.g. 12x10> <count> [seed0] [seconds=2]` plays
     the levels of the generators, checks every way with the real rules and prints how many were solved, how many steps and how long it took
     (`V=1` lists the failures with the numbers of the search, `V=2` prints the levels); `sokohint file <level.xsb> [seconds]` solves a level of a file.
-    Environment: `SKS_W` (weight of the estimate, 4), `SKS_M` (0 = no matching), `SKS_MB` (memory in MB, 96), `SKS_NOFREEZE=1`, `SKS_NODEAD=1`
-    (switch a cut off: the answers must stay right). `tests/smoke.c` with `sokoban.c` as the game file plays the three presets through the whole midend.
+    Environment: `SKS_W` (weight of the estimate in quarters of a push, 16), `SKS_M` (0 = no matching), `SKS_MB` (memory in MB, 96), `SKS_UNIT_MS` (unit of the
+    restarts, 20), `SKS_STUCKP` (what a box without a helpful push costs, in quarters of a push, 16), `SKS_NOFREEZE=1`, `SKS_NODEAD=1`
+    (switch a cut off: the answers must stay right). Build with `-DSKS_DEBUG` and run with `V=3` to see the best state of a search that gave up. `tests/smoke.c` with `sokoban.c` as the game file plays the three presets through the whole midend.
 * `tests/bintest.c`, `tests/moscotest.c`, `tests/dectest.c` - white-box tests of Binary,
   Mosco and Decanting: they `#include` the game source (build with `tests/empty.c` as the game file and
   `-I<game directory>`). `bintest <n> unit` also checks the geometry of the picture at every tile size and, with a
