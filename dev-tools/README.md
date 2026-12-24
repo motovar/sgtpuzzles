@@ -61,7 +61,7 @@ with Pillow for the icons).
     the levels of the generators, checks every way with the real rules and prints how many were solved, how many steps and how long it took
     (`V=1` lists the failures with the numbers of the search, `V=2` prints the levels); `sokohint file <level.xsb> [seconds]` solves a level of a file.
     Environment: `SKS_W` (weight of the estimate in quarters of a push, 16), `SKS_M` (0 = no matching), `SKS_MB` (memory in MB, 96), `SKS_UNIT_MS` (unit of the
-    restarts, 20), `SKS_STUCKP` (what a box without a helpful push costs, in quarters of a push, 16), `SKS_NOFREEZE=1`, `SKS_NODEAD=1`
+    restarts, 20), `SKS_SHORT` (percent of the time for the short searches, 35; the rest is one long search), `SKS_STUCKP` (what a box without a helpful push costs, in quarters of a push, 16), `SKS_NOFREEZE=1`, `SKS_NODEAD=1`
     (switch a cut off: the answers must stay right). Build with `-DSKS_DEBUG` and run with `V=3` to see the best state of a search that gave up. `tests/smoke.c` with `sokoban.c` as the game file plays the three presets through the whole midend.
 * `tests/bintest.c`, `tests/moscotest.c`, `tests/dectest.c` - white-box tests of Binary,
   Mosco and Decanting: they `#include` the game source (build with `tests/empty.c` as the game file and
