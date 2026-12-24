@@ -7,15 +7,22 @@
  * returns the whole way to the end of the level as a string of steps
  * ('4' left, '8' up, '6' right, '2' down; a step into a barrel pushes it).
  *
- * The search is over pushes (what the player does between two pushes is
- * found by a walk at the end):
+ * One search (sks_run) goes over pushes (what the player does between two
+ * pushes is found by a walk at the end):
  *
  *  - best-first with the key  pushes + weight * estimate  (a greedy search
  *    with a bit of A*), the newest of equal keys first;
  *  - the estimate is the sum of the pushes that every barrel needs to reach
- *    the nearest goal (found with pulls from the goals), refined when a
- *    state is taken from the queue by the cheapest way of giving every
- *    barrel a goal of its own (the Hungarian method);
+ *    the nearest goal (found with pulls from the goals).  When a state is
+ *    taken from the queue it is made better by giving every barrel a goal
+ *    of its own at the least cost (the Hungarian method), and the state
+ *    goes back into the queue when that made it worse than the next one.
+ *    The children of a state get the bound that the duals of that matching
+ *    give them at once (only the barrel that has moved is looked at again);
+ *  - a barrel that is not on a goal and has no push at all that brings it
+ *    nearer to a goal costs a bit more: such barrels are buried or shut in,
+ *    and a search that does not mind them fills the level in an order that
+ *    cannot be finished;
  *  - squares that a barrel can never leave towards a goal (dead squares)
  *    are never pushed onto, and a push that freezes a barrel somewhere
  *    (against walls and other frozen barrels, in both directions) is
@@ -26,6 +33,12 @@
  *  - the work is limited by time and by memory.  A search that ends because
  *    nothing is left to try has proved that the position cannot be solved
  *    (the cuts are exact), so the player is told so.
+ *
+ * The time that a search needs is very uneven: a level that a long search
+ * does not do is usually done by a short one that makes other choices.  So
+ * sks_solve runs a row of short searches, each expanding the children of a
+ * state in another order (lengths 1 1 2 1 1 2 4 ... units, the Luby
+ * sequence), until one of them finds the way.
  *
  * Levels with spare barrels, spare goals or pits (the pits are goals that
  * take one barrel and become floor, deep pits take any number) are searched
@@ -46,15 +59,27 @@
 #define SKS_COMPLETE    3               /* nothing to push: any step ends the level */
 
 #define SKS_INF         (1 << 26)
+#define SKS_GSCALE      4               /* the weight is in quarters of a push */
 #define SKS_MATCH_MAX   80              /* the matching is made up to this many barrels */
 #define SKS_PD_MAX      (12 << 20)      /* entries of the table of the distances to every goal */
 
-/* switches for the tests (they make the cuts weaker: the answers stay right) */
+#ifdef SKS_DEBUG
+static int sks_dbg_bestb[2048], sks_dbg_bestn, sks_dbg_besth;
+static long sks_dbg_bestpops;
+#endif
+
+#define SKS_UNIT        0.02            /* seconds: the unit of the lengths of the searches */
+#define SKS_STUCK       16              /* quarters of a push for a barrel without a push towards a goal */
+
+/* settings that the tests change (a cut switched off makes the search
+ * slower, the answers stay right) */
 static int sks_dbg_nofreeze = 0, sks_dbg_nodead = 0;
+static int sks_dbg_stuckp = SKS_STUCK;
+static double sks_dbg_unit = SKS_UNIT;
 
 typedef struct sks_stats {
     long pops, generated, closed, refined, dead, frozen, dups;
-    int pushes, steps, standard, matching;
+    int pushes, steps, standard, matching, runs;
     double seconds;
     size_t bytes;
 } sks_stats;
@@ -136,7 +161,7 @@ typedef struct sks_prob {
     int nb0, ntgt, npit, ndeep; /* barrels at the start, targets, pits, deep pits */
     int *pitcell, *pitno;       /* the pits; the number of the pit on a square or -1 */
     int ng, *gcell;             /* goals for one barrel: the targets, then the pits */
-    int *pd;                    /* pd[g*n+c]: pushes from c to goal g (or NULL) */
+    int *pdt;                   /* pdt[c*ng+g]: pushes from c to goal g (or NULL) */
     unsigned long long *zb, *zf, *zq;   /* keys: barrel, filled pit, player square */
     int pw;                     /* words of the flags of the filled pits */
     bool standard;              /* as many barrels as targets, no pits */
@@ -146,7 +171,7 @@ static void sks_prob_free(sks_prob *P)
 {
     if (!P) return;
     free(P->kind); free(P->tgt); free(P->alive); free(P->nbr); free(P->dmin);
-    free(P->ddeep); free(P->pitcell); free(P->pitno); free(P->gcell); free(P->pd);
+    free(P->ddeep); free(P->pitcell); free(P->pitno); free(P->gcell); free(P->pdt);
     free(P->zb); free(P->zf); free(P->zq);
     free(P);
 }
@@ -256,10 +281,16 @@ static sks_prob *sks_prob_new(const unsigned char *grid, int w, int h)
 
     /* the pushes to every goal (for the matching) */
     if (P->ng > 0 && (double)P->ng * n <= (double)SKS_PD_MAX) {
-        P->pd = (int *)malloc(sizeof(int) * (size_t)P->ng * n);
-        if (P->pd)
-            for (g = 0; g < P->ng; g++)
-                sks_back_bfs(P, &P->gcell[g], 1, P->pd + (size_t)g * n, q);
+        int *tmp = (int *)malloc(sizeof(int) * n);
+        P->pdt = (int *)malloc(sizeof(int) * (size_t)P->ng * n);
+        if (P->pdt && tmp) {
+            for (g = 0; g < P->ng; g++) {
+                int c2;
+                sks_back_bfs(P, &P->gcell[g], 1, tmp, q);
+                for (c2 = 0; c2 < n; c2++) P->pdt[(size_t)c2 * P->ng + g] = tmp[c2];
+            }
+        } else { free(P->pdt); P->pdt = NULL; }
+        free(tmp);
     }
 
   out:
@@ -284,7 +315,8 @@ typedef struct sks_ctx {
     int *queue, *par;
     bool nodead;                /* the freeze check does not use dead squares */
     /* the matching */
-    int *rows, *colg, *cost, *hp, *way;
+    int *rows, *rowof, *colg, *cost, *hp, *way;
+    int mC;                     /* the goals (columns) of the last matching */
     long long *hu, *hv, *minv;
     char *used;
     size_t costcap;
@@ -294,7 +326,7 @@ static void sks_ctx_free(sks_ctx *X)
 {
     free(X->occ); free(X->fil); free(X->vis); free(X->cmark); free(X->cq);
     free(X->reach); free(X->queue); free(X->par);
-    free(X->rows); free(X->colg); free(X->cost); free(X->hp); free(X->way);
+    free(X->rows); free(X->rowof); free(X->colg); free(X->cost); free(X->hp); free(X->way);
     free(X->hu); free(X->hv); free(X->minv); free(X->used);
     memset(X, 0, sizeof *X);
 }
@@ -431,29 +463,31 @@ static long long sks_hungarian(sks_ctx *X, int R, int C)
 static long long sks_match(sks_ctx *X, const int *b, int nb, const unsigned char *pitfil_unused)
 {
     const sks_prob *P = X->P;
-    int n = P->n, R = 0, C = 0, i, j, g, CC;
+    int R = 0, C = 0, i, j, g, CC;
     long long r;
     (void)pitfil_unused;
+    for (i = 0; i < nb; i++) X->rowof[i] = 0;
     for (i = 0; i < nb; i++)
-        if (P->dmin[b[i]] < SKS_INF) X->rows[R++] = b[i];
+        if (P->dmin[b[i]] < SKS_INF) { X->rows[R++] = b[i]; X->rowof[i] = R; }
     if (R == 0) return 0;
     for (g = 0; g < P->ng; g++) {
         int c = P->gcell[g];
         if (P->kind[c] == 2 && X->fil[c]) continue;     /* a filled pit is floor */
         X->colg[C++] = g;
     }
+    X->mC = C;
     CC = C + (P->ndeep ? R : 0);
     if (CC == 0) return 0;
     if (R <= CC) {
         for (i = 0; i < R; i++)
             for (j = 0; j < CC; j++)
                 X->cost[(size_t)i * CC + j] = j < C ?
-                    P->pd[(size_t)X->colg[j] * n + X->rows[i]] : P->ddeep[X->rows[i]];
+                    P->pdt[(size_t)X->rows[i] * P->ng + X->colg[j]] : P->ddeep[X->rows[i]];
         r = sks_hungarian(X, R, CC);
     } else {
         for (j = 0; j < CC; j++)
             for (i = 0; i < R; i++)
-                X->cost[(size_t)j * R + i] = P->pd[(size_t)X->colg[j] * n + X->rows[i]];
+                X->cost[(size_t)j * R + i] = P->pdt[(size_t)X->rows[i] * P->ng + X->colg[j]];
         r = sks_hungarian(X, CC, R);
     }
     return r;
@@ -465,6 +499,7 @@ static bool sks_match_prepare(sks_ctx *X)
     size_t R = (size_t)P->nb0 + 1, C = (size_t)P->ng + (P->ndeep ? R : 0) + R + 1;
     X->costcap = R * C;
     X->rows = (int *)malloc(sizeof(int) * R);
+    X->rowof = (int *)malloc(sizeof(int) * R);
     X->colg = (int *)malloc(sizeof(int) * C);
     X->cost = (int *)malloc(sizeof(int) * X->costcap);
     X->hp = (int *)malloc(sizeof(int) * C);
@@ -473,7 +508,7 @@ static bool sks_match_prepare(sks_ctx *X)
     X->hv = (long long *)malloc(sizeof(long long) * (C + 1));
     X->minv = (long long *)malloc(sizeof(long long) * (C + 1));
     X->used = (char *)malloc(C + 1);
-    return X->rows && X->colg && X->cost && X->hp && X->way && X->hu &&
+    return X->rows && X->rowof && X->colg && X->cost && X->hp && X->way && X->hu &&
            X->hv && X->minv && X->used;
 }
 
@@ -529,7 +564,7 @@ static bool sks_grow(void **p, size_t *cap, size_t need, size_t elem)
 
 static long long sks_key(long long f, int idx)
 {
-    return (f << 32) | (long long)(0xFFFFFFFFu - (unsigned)idx);
+    return f * 4294967296LL + (long long)(0xFFFFFFFFu - (unsigned)idx);
 }
 
 /* the squares the player can reach from pp; returns the smallest */
@@ -665,18 +700,19 @@ static bool sks_recs_reserve(sks_recs *R, size_t need)
 }
 
 /*
- * The plan from a position.  grid: the squares as in a game state (no
- * player in it), (px, py) the player.  seconds, maxbytes: the limits;
- * weight: the weight of the estimate in the key (4); matching: refine the
- * estimate (1).  Returns the steps in a string that has to be freed, or NULL
- * (status SKS_UNSOLVABLE, SKS_GAVEUP; SKS_COMPLETE with an empty string
- * "" when the level is complete already).
+ * One search.  P: the level; grid, (px, py): the squares as in a game state
+ * (no player in it) and the player.  seconds, maxbytes: the limits;
+ * weight: the weight of the estimate in the key, in quarters of a push;
+ * matching: refine the estimate; seed: 0 expands the children in a fixed
+ * order, another number in a random order of its own.  The result is as
+ * that of sks_solve().
  */
-static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
-                       double seconds, size_t maxbytes, int weight, int matching,
-                       int *status, sks_stats *stt)
+static char *sks_run(const sks_prob *P, const unsigned char *grid, int px, int py,
+                     double seconds, size_t maxbytes, int weight, int matching,
+                     unsigned long long seed, int *status, sks_stats *stt)
 {
-    sks_prob *P = NULL;
+    int w = P->w, h = P->h;
+    unsigned long long rng = seed * 0x9E3779B97F4A7C15ULL;
     sks_ctx X;
     sks_stats st;
     sks_set gen, closed;
@@ -685,7 +721,7 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
     size_t hn = 0, hcap = 0, ncl = 0, cpcap = 0, maxrec;
     int *cpool = NULL, *cur = NULL, *rootb = NULL, *pxs = NULL, *pds = NULL;
     unsigned int *curfil = NULL;
-    int n = w * h, nbx = 0, slen = 0, pl0, i, d, nroot = 0, pit;
+    int n = w * h, nbx = 0, slen = 0, pl0, i, d, dk, nroot = 0, pit;
     char *plan = NULL;
     clock_t t0 = clock();
     bool ctx_ok = false, gen_ok = false, cl_ok = false, matching_ok = false;
@@ -696,9 +732,6 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
     memset(&R, 0, sizeof R);
     memset(&st, 0, sizeof st);
     *status = SKS_GAVEUP;
-    if (w < 1 || h < 1 || px < 0 || py < 0 || px >= w || py >= h) goto out;
-    P = sks_prob_new(grid, w, h);
-    if (!P) goto out;
     if (!sks_ctx_init(&X, P)) goto out;
     ctx_ok = true;
     nbx = P->nb0;
@@ -726,7 +759,7 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
     for (i = 0; i < n; i++)
         if (P->kind[i] == 1 && IS_BARREL(grid[i])) rootb[nroot++] = i;
 
-    matching_ok = matching && P->pd && nbx <= SKS_MATCH_MAX && P->ng > 0 &&
+    matching_ok = matching && P->pdt && nbx <= SKS_MATCH_MAX && P->ng > 0 &&
                   sks_match_prepare(&X);
     st.matching = matching_ok;
     X.nodead = !P->standard;
@@ -762,7 +795,7 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
         R.n = 1;
         if (sks_set_add(&gen, hk ^ P->zq[pl0]) < 0) goto out;
         if (!sks_grow((void **)&heap, &hcap, 1, sizeof(sks_item))) goto out;
-        it.key = sks_key((long long)hs0 * weight, 0);
+        it.key = sks_key((long long)hs0 * weight, 0);   /* g is 0 */
         it.idx = 0;
         it.flags = 0;
         sks_heap_push(heap, &hn, it);
@@ -774,6 +807,7 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
         unsigned long long hk = 0;
         int nbar, ontgt, unfilled;
         bool filled_state = false;
+        int pen = 0;
 
         pops++;
         if ((pops & 63) == 0) {
@@ -842,13 +876,34 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
 
         /* the refined estimate: when it is worse than the next in the queue,
          * wait for the turn */
-        if (matching_ok && !(it.flags & 1)) {
+        if (matching_ok) {
             long long m = sks_match(&X, cur, curn, NULL);
             st.refined++;
             if (m >= SKS_INF) { st.dead++; goto next; }
+            R.h[r] = (int)m;
+#ifdef SKS_DEBUG
+            if (m < sks_dbg_besth && curn <= 2048) {
+                memcpy(sks_dbg_bestb, cur, sizeof(int) * curn);
+                sks_dbg_bestn = curn; sks_dbg_besth = (int)m; sks_dbg_bestpops = pops;
+            }
+#endif
+            if (sks_dbg_stuckp && P->standard) {
+                int stuck = 0, bb;
+                for (bb = 0; bb < curn; bb++) {
+                    int xx = cur[bb], dd2, ok2 = P->tgt[xx];
+                    for (dd2 = 0; dd2 < 4 && !ok2; dd2++) {
+                        int bk = P->nbr[xx*4 + (dd2 ^ 2)], tt = P->nbr[xx*4 + dd2];
+                        if (bk < 0 || X.reach[bk] != X.stamp) continue;
+                        if (tt < 0 || P->kind[tt] == 0 || X.occ[tt] || !P->alive[tt]) continue;
+                        if (P->dmin[tt] < P->dmin[xx]) ok2 = 1;
+                    }
+                    if (!ok2) stuck++;
+                }
+                pen = sks_dbg_stuckp * stuck;       /* in quarters of a push, like the key */
+            }
             {
-                long long nk = sks_key((long long)R.g[r] + (long long)weight * m, r);
-                if (hn > 0 && nk > heap[0].key) {
+                long long nk = sks_key((long long)R.g[r] * SKS_GSCALE + (long long)weight * m + pen, r);
+                if (!(it.flags & 1) && hn > 0 && nk > heap[0].key) {
                     sks_item re;
                     re.key = nk; re.idx = r; re.flags = 1;
                     if (!sks_grow((void **)&heap, &hcap, hn + 1, sizeof(sks_item))) { stop = true; goto next; }
@@ -875,9 +930,13 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
         {
             int hs = R.h[r], g0 = R.g[r], bi;
             unsigned long long hbase = hk ^ P->zq[canon];    /* barrels and pits only */
+            unsigned long long rr = seed ? sks_rand64(&rng) : 0;
+            int rotb = curn ? (int)((rr >> 8) % (unsigned)curn) : 0, rotd = (int)(rr & 3);
             for (bi = 0; bi < curn && !stop; bi++) {
-                int x = cur[bi];
-                for (d = 0; d < 4; d++) {
+                int bj = seed ? (bi + rotb) % curn : bi, x = cur[bj];
+                int ri = matching_ok && P->standard ? X.rowof[bj] : 0;
+                for (dk = 0; dk < 4; dk++) {
+                    d = seed ? (dk + rotd) & 3 : dk;
                     int back = P->nbr[x*4 + (d ^ 2)], t = P->nbr[x*4 + d];
                     unsigned long long ck;
                     bool consumed, complete;
@@ -915,6 +974,26 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
                     if ((size_t)R.n + 1 > maxrec || !sks_recs_reserve(&R, R.n + 1)) { stop = true; break; }
                     hs2 = hs - (P->dmin[x] < SKS_INF ? P->dmin[x] : 0);
                     if (!consumed && P->dmin[t] < SKS_INF) hs2 += P->dmin[t];
+                    if (hs2 < 0) hs2 = 0;
+                    if (ri > 0) {
+                        /*
+                         * What the matching of the child cannot fall below: the
+                         * duals of the parent are right for every barrel but the
+                         * one that has moved, which takes the goal that is cheapest
+                         * for it now (weak duality)
+                         */
+                        const int *pt = P->pdt + (size_t)t * P->ng;
+                        long long minrc = (long long)1 << 60;
+                        int jj;
+                        for (jj = 1; jj <= X.mC; jj++) {
+                            int cj = pt[X.colg[jj - 1]];
+                            if (cj < SKS_INF && cj - X.hv[jj] < minrc) minrc = cj - X.hv[jj];
+                        }
+                        if (minrc < ((long long)1 << 60)) {
+                            long long lb = (long long)hs - X.hu[ri] + minrc;
+                            hs2 = lb > 0 ? (int)lb : 0;
+                        }
+                    }
                     R.par[R.n] = r;
                     R.mv[R.n] = x * 4 + d;
                     R.g[R.n] = g0 + 1;
@@ -946,7 +1025,7 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
                     }
                     {
                         sks_item ni;
-                        ni.key = sks_key((long long)(g0 + 1) + (long long)weight * hs2, (int)R.n);
+                        ni.key = sks_key((long long)(g0 + 1) * SKS_GSCALE + (long long)weight * hs2 + pen, (int)R.n);
                         ni.idx = (int)R.n;
                         ni.flags = 0;
                         if (!sks_grow((void **)&heap, &hcap, hn + 1, sizeof(sks_item))) { stop = true; break; }
@@ -979,7 +1058,72 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
     if (gen_ok) sks_set_free(&gen);
     if (cl_ok) sks_set_free(&closed);
     if (ctx_ok) sks_ctx_free(&X);
+    return plan;
+}
+
+/* 1 1 2 1 1 2 4 1 1 2 1 1 2 4 8 ... (i >= 1) */
+static int sks_luby(int i)
+{
+    int k;
+    for (;;) {
+        for (k = 1; (1 << k) - 1 < i; k++) ;
+        if ((1 << k) - 1 == i) return 1 << (k - 1);
+        i -= (1 << (k - 1)) - 1;
+    }
+}
+
+/*
+ * The plan from a position.  grid: the squares as in a game state (no
+ * player in it), (px, py) the player.  seconds, maxbytes: the limits;
+ * weight: the weight of the estimate in the key, in quarters of a push
+ * (16); matching: refine the estimate (1).  Returns the steps in a string
+ * that has to be freed, or NULL (status SKS_UNSOLVABLE, SKS_GAVEUP;
+ * SKS_COMPLETE with an empty string "" when the level is complete already).
+ *
+ * The time that a search needs to find a way is very uneven: a level that
+ * a long search does not do is usually done by a short one that makes other
+ * choices.  So the work is a row of short searches, each with the children
+ * of a state in another order, the lengths of them 1 1 2 1 1 2 4 ... units.
+ */
+static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
+                       double seconds, size_t maxbytes, int weight, int matching,
+                       int *status, sks_stats *stt)
+{
+    sks_prob *P;
+    sks_stats tot, st;
+    clock_t t0 = clock();
+    char *plan = NULL;
+    int run, rstatus = SKS_GAVEUP;
+
+    memset(&tot, 0, sizeof tot);
+#ifdef SKS_DEBUG
+    sks_dbg_bestn = 0; sks_dbg_besth = SKS_INF; sks_dbg_bestpops = 0;
+#endif
+    *status = SKS_GAVEUP;
+    if (stt) *stt = tot;
+    if (w < 1 || h < 1 || px < 0 || py < 0 || px >= w || py >= h) return NULL;
+    P = sks_prob_new(grid, w, h);
+    if (!P) return NULL;
+    for (run = 0; ; run++) {
+        double left = seconds - (double)(clock() - t0) / CLOCKS_PER_SEC, len;
+        if (run > 0 && left <= 0) break;
+        len = sks_dbg_unit * sks_luby(run + 1);
+        if (len > left || left - len < sks_dbg_unit) len = left > 0 ? left : 0.001;
+        plan = sks_run(P, grid, px, py, len, maxbytes, weight, matching,
+                       (unsigned long long)run, &rstatus, &st);
+        tot.pops += st.pops; tot.generated += st.generated; tot.closed += st.closed;
+        tot.refined += st.refined; tot.dead += st.dead; tot.frozen += st.frozen;
+        tot.dups += st.dups;
+        tot.pushes = st.pushes; tot.steps = st.steps; tot.standard = st.standard;
+        tot.matching = st.matching;
+        if (st.bytes > tot.bytes) tot.bytes = st.bytes;
+        tot.runs = run + 1;
+        if (rstatus != SKS_GAVEUP) break;
+    }
+    tot.seconds = (double)(clock() - t0) / CLOCKS_PER_SEC;
     sks_prob_free(P);
+    *status = rstatus;
+    if (stt) *stt = tot;
     return plan;
 }
 

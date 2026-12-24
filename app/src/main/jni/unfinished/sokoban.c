@@ -3954,7 +3954,7 @@ static void game_print(drawing *dr, const game_state *state, const game_ui *ui,
 #define SOKOBAN_HINT_MB 96             /* memory of one search */
 #endif
 #ifndef SOKOBAN_HINT_WEIGHT
-#define SOKOBAN_HINT_WEIGHT 4          /* the weight of the estimate in the key */
+#define SOKOBAN_HINT_WEIGHT 16         /* the weight of the estimate in the key, in quarters of a push */
 #endif
 
 static const int sk_dx[4] = {-1, 0, 1, 0}, sk_dy[4] = {0, -1, 0, 1};
