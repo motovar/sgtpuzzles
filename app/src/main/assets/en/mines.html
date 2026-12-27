@@ -102,5 +102,13 @@ On platforms that support user preferences, the &#8216;Preferences&#8217; option
 &#8216;Permit marking squares with a ? instead of a flag&#8217;. This is off by default. When it's turned on, right-clicking a flagged space (on a touchscreen: long-pressing it) turns the flag into a question mark instead of removing it, and right-clicking the question mark then clears the space. A question mark is only a reminder for you: it is not counted as a flag, and left-clicking the space still uncovers it.
 </p>
 
+<h2><a name="S12.4"></a>12.4 <a name="i4"></a>Mines next step</h2>
+<p>
+<em>On Android,</em> <em>Show next step</em> makes one move for you that is certain from what is on the screen: it opens a square that cannot hold a mine, puts a flag on a square that must hold one, or clears around a number whose mines are all flagged. It is an ordinary move, which you can undo. It does not stop at what two neighbouring numbers tell: it takes in all the numbers together with the total number of mines, so it finds every move that can be worked out at all, however far apart the numbers are. On an empty board it opens a square in the middle, and if a flag is wrong it says where.
+</p>
+<p>
+When nothing at all is certain you have to guess, and the hint says so. On a square grid it names the square that has the smallest chance of being a mine over all the ways in which the mines can still lie, with that chance (&#8216;about 17% risk of a mine&#8217;); on the other grids it gives the chance of the safest tile. On a huge board, where the numbers leave too many possibilities to go through in reasonable time, it keeps to the simple rules and may say that it found no logical step.
+</p>
+
 <hr><address></address></body>
 </html>

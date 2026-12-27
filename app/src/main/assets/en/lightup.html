@@ -110,5 +110,10 @@ Allows you to specify the required symmetry of the black squares in the grid. (T
 On platforms that support user preferences, the &#8216;Preferences&#8217; option on the &#8216;Game&#8217; menu will let you configure whether &#8216;this is not a light&#8217; marks are shown when the square is also lit.
 </p>
 
+<h2><a name="S21.4"></a>21.4 <a name="i5"></a>Light Up next step</h2>
+<p>
+<em>On Android,</em> <em>Show next step</em> makes one move for you that follows from the numbers and from what is on the grid: a light, or a &#8216;this is not a light&#8217; mark. It is an ordinary move, which you can undo. First it uses the plain rules of the puzzle (a number that needs all of its free neighbours, a square that no light could reach, a square whose light would light a square that has to stay dark, and so on). When those are used up it argues &#8216;what if&#8217;: it supposes that a square holds a light, or that it cannot, follows what the rules then force, and if that ends in a contradiction the opposite is certain. Chains of such arguments, one inside the other, are tried as well. In our tests it found the next step in every puzzle it was given, the Hard ones included, without any guessing. If you have made a mistake, the hint says in which row and column instead of making a move.
+</p>
+
 <hr><address></address></body>
 </html>

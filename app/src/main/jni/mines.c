@@ -3740,6 +3740,7 @@ static int open_square(game_state *state, int tile)
 	midend_supersede_game_desc(state->layout->me, desc, privdesc);
         if (tmp)
             sfree(privdesc);
+        sfree(desc);
 	random_free(state->layout->rs);
 	state->layout->rs = NULL;
     }
@@ -5848,112 +5849,541 @@ static int mh_scan(const game_state *st, int t, int *un, int *flags)
     return n;
 }
 
-/* Exhaustive enumeration of the frontier: finds cells that are a mine (or
- * safe) in every consistent arrangement. */
-struct mh_ctx {
-    int m, nc;
-    int *cons_r, *cons_rem, *cons_cur;
-    int **cons_cells, *cons_n;
-    int **cell_cons, *cell_nc;
-    char *val;
-    long *minecount, nsol, nodes;
-    int maxmines, minmines;
+/*
+ * Exact deduction.  The covered squares that touch an opened number (the
+ * frontier) are split into components that have no number in common.  Every
+ * component is enumerated on its own, and what is kept is only the numbers
+ * of mines the component can hold and, for every square, whether it can be a
+ * mine and whether it can be safe with that number of mines.  The total
+ * number of mines then ties the components together with the covered
+ * squares that touch no number: a square is certain when it has the same
+ * value in every arrangement that obeys all the numbers and the total.
+ * This finds everything that can be deduced at all.  When it finds nothing
+ * the position has to be guessed, and the squares are then ranked by the
+ * share of the possible arrangements that make them a mine.
+ */
+
+typedef unsigned long long mh_u64;
+
+/* A number: the mines it still needs, and the covered squares around it
+ * (as indices of the frontier). */
+struct mh_num {
+    int r, n;
+    int *f;
 };
 
-static void mh_rec(struct mh_ctx *c, int k, int mines)
+/* One component of the frontier. */
+struct mh_comp {
+    int m, nn;
+    int *ft;                    /* frontier index of every square, in the order of the search */
+    int *nums;                  /* the numbers of the component */
+    unsigned char *kok;         /* [k]: some arrangement has k mines */
+    unsigned char *can1;        /* [c*(m+1)+k]: square c is a mine in some arrangement with k mines */
+    unsigned char *can0;        /* ... and is safe in some arrangement with k mines */
+    double *cnt;                /* [k]: the arrangements with k mines (when counted) */
+    double *cc;                 /* [c*(m+1)+k]: ... of those, the ones with c a mine */
+    bool full;                  /* the enumeration was finished */
+};
+
+struct mh_search {
+    int m;
+    int *ncn, **cn;             /* per square: the numbers around it (local indices) */
+    int *r, *rem, *cur;         /* per number: mines needed, squares still open, mines so far */
+    char *val;
+    unsigned char *kok, *can1, *can0;
+    double *cnt, *cc;
+    long nodes, limit;
+    bool aborted;
+};
+
+static void mh_dfs(struct mh_search *S, int k, int mines)
 {
-    int i, j;
-    if (c->nodes++ > 3000000) return;
-    if (k == c->m) {
-        if (mines > c->maxmines || mines < c->minmines) return;
-        c->nsol++;
-        for (i = 0; i < c->m; i++) if (c->val[i]) c->minecount[i]++;
+    int i, j, m = S->m;
+    if (S->aborted) return;
+    if (++S->nodes > S->limit) { S->aborted = true; return; }
+    if (k == m) {
+        S->kok[mines] = 1;
+        for (i = 0; i < m; i++) {
+            if (S->val[i]) S->can1[i * (m + 1) + mines] = 1;
+            else S->can0[i * (m + 1) + mines] = 1;
+        }
+        if (S->cnt) {
+            S->cnt[mines] += 1;
+            for (i = 0; i < m; i++)
+                if (S->val[i]) S->cc[i * (m + 1) + mines] += 1;
+        }
         return;
     }
     for (j = 0; j < 2; j++) {
         bool ok = true;
-        c->val[k] = j;
-        for (i = 0; i < c->cell_nc[k]; i++) {
-            int q = c->cell_cons[k][i];
-            c->cons_rem[q]--;
-            c->cons_cur[q] += j;
+        S->val[k] = j;
+        for (i = 0; i < S->ncn[k]; i++) {
+            int q = S->cn[k][i];
+            S->rem[q]--;
+            S->cur[q] += j;
         }
-        for (i = 0; i < c->cell_nc[k]; i++) {
-            int q = c->cell_cons[k][i];
-            if (c->cons_cur[q] > c->cons_r[q] ||
-                c->cons_cur[q] + c->cons_rem[q] < c->cons_r[q]) ok = false;
+        for (i = 0; i < S->ncn[k]; i++) {
+            int q = S->cn[k][i];
+            if (S->cur[q] > S->r[q] || S->cur[q] + S->rem[q] < S->r[q])
+                ok = false;
         }
-        if (ok && mines + j <= c->maxmines) mh_rec(c, k + 1, mines + j);
-        for (i = 0; i < c->cell_nc[k]; i++) {
-            int q = c->cell_cons[k][i];
-            c->cons_rem[q]++;
-            c->cons_cur[q] -= j;
+        if (ok) mh_dfs(S, k + 1, mines + j);
+        for (i = 0; i < S->ncn[k]; i++) {
+            int q = S->cn[k][i];
+            S->rem[q]++;
+            S->cur[q] -= j;
+        }
+        if (S->aborted) return;
+    }
+}
+
+/* Enumerates one component (and counts its arrangements when asked to);
+ * pos[] gives the place of every frontier square in its component.  The work
+ * done is taken off *budget; returns false when it ran out. */
+static bool mh_enum_comp(struct mh_comp *C, const struct mh_num *num,
+                         const int *pos, bool counting, long *budget)
+{
+    struct mh_search S;
+    int i, j, q, m = C->m, nn = C->nn;
+    bool ok;
+
+    memset(&S, 0, sizeof S);
+    S.m = m;
+    S.ncn = snewn(m, int);
+    S.cn = snewn(m, int *);
+    S.r = snewn(nn, int); S.rem = snewn(nn, int); S.cur = snewn(nn, int);
+    S.val = snewn(m, char);
+    for (i = 0; i < m; i++) S.ncn[i] = 0;
+    for (q = 0; q < nn; q++) {
+        const struct mh_num *nu = &num[C->nums[q]];
+        S.r[q] = nu->r; S.rem[q] = nu->n; S.cur[q] = 0;
+        for (j = 0; j < nu->n; j++) S.ncn[pos[nu->f[j]]]++;
+    }
+    for (i = 0; i < m; i++) {
+        S.cn[i] = snewn(S.ncn[i] + 1, int);
+        S.ncn[i] = 0;
+    }
+    for (q = 0; q < nn; q++) {
+        const struct mh_num *nu = &num[C->nums[q]];
+        for (j = 0; j < nu->n; j++) {
+            i = pos[nu->f[j]];
+            S.cn[i][S.ncn[i]++] = q;
+        }
+    }
+    S.kok = C->kok; S.can1 = C->can1; S.can0 = C->can0;
+    if (counting) { S.cnt = C->cnt; S.cc = C->cc; }
+    S.limit = *budget;
+    mh_dfs(&S, 0, 0);
+    *budget -= S.nodes;
+    ok = !S.aborted;
+    for (i = 0; i < m; i++) sfree(S.cn[i]);
+    sfree(S.cn); sfree(S.ncn); sfree(S.r); sfree(S.rem); sfree(S.cur);
+    sfree(S.val);
+    return ok;
+}
+
+/* Sets of numbers (0..rem) as bit strings. */
+static void mh_or_shifted(mh_u64 *dst, const mh_u64 *src, int sh, int W)
+{
+    int ws = sh >> 6, bs = sh & 63, i;
+    if (ws >= W) return;
+    if (bs == 0) {
+        for (i = ws; i < W; i++) dst[i] |= src[i - ws];
+    } else {
+        for (i = ws; i < W; i++) {
+            mh_u64 v = src[i - ws] << bs;
+            if (i - ws >= 1) v |= src[i - ws - 1] >> (64 - bs);
+            dst[i] |= v;
         }
     }
 }
 
-static char *mh_hint(const game_state *curr, int nflags, int nmines)
+static bool mh_bit(const mh_u64 *s, int k)
+{
+    return (s[k >> 6] >> (k & 63)) & 1;
+}
+
+/* dst = { a + b : a in A, b in B }, cut off above rem */
+static void mh_sumset(mh_u64 *dst, const mh_u64 *A, const mh_u64 *B,
+                      int rem, int W)
+{
+    int a, top = rem & 63;
+    for (a = 0; a < W; a++) dst[a] = 0;
+    for (a = 0; a <= rem; a++)
+        if (mh_bit(A, a)) mh_or_shifted(dst, B, a, W);
+    if (top != 63) dst[W - 1] &= (((mh_u64)1) << (top + 1)) - 1;
+}
+
+/* Polynomials of the number of arrangements, scaled so that the largest
+ * coefficient is 1 (only ratios are ever used). */
+static void mh_pmul(double *c, const double *a, const double *b, int rem)
+{
+    int i, j;
+    double mx = 0;
+    for (i = 0; i <= rem; i++) c[i] = 0;
+    for (i = 0; i <= rem; i++) {
+        if (a[i] == 0) continue;
+        for (j = 0; i + j <= rem; j++) c[i + j] += a[i] * b[j];
+    }
+    for (i = 0; i <= rem; i++) if (c[i] > mx) mx = c[i];
+    if (mx > 0) for (i = 0; i <= rem; i++) c[i] /= mx;
+}
+
+static void mh_comp_free(struct mh_comp *C)
+{
+    sfree(C->ft); sfree(C->nums);
+    sfree(C->kok); sfree(C->can1); sfree(C->can0);
+    sfree(C->cnt); sfree(C->cc);
+}
+
+/* The advice to guess: tile t has the risk p of a mine. */
+static void mh_guess_msg(const game_state *curr, int t, double p,
+                         char *msg, size_t msgsize)
+{
+    int pc = (int)(p * 100 + 0.5);
+    char pcs[24];
+    if (pc < 1) strcpy(pcs, "under 1%");
+    else sprintf(pcs, "about %d%%", pc);
+    if (curr->grid->type == MINES_GRID_SQUARE)
+        snprintf(msg, msgsize, "No certain move. Safest guess: row %d, "
+                 "column %d (%s risk of a mine)",
+                 t / curr->w + 1, t % curr->w + 1, pcs);
+    else
+        snprintf(msg, msgsize, "No certain move: a guess is needed "
+                 "(the safest tile has %s risk of a mine)", pcs);
+}
+
+#define MH_NODES 4000000L
+
+/*
+ * The exact deduction.  Returns a move, or NULL when nothing is certain; in
+ * that case, if the arrangements could be counted, msg holds the advice to
+ * guess (a square of the board only when the grid is square).
+ */
+static char *mh_exact(const game_state *curr, int nflags, int nmines,
+                      int nunk, char *msg, size_t msgsize)
 {
     int nt = curr->grid->ntiles, ns = curr->grid->nsize;
-    int i, k, nc = 0, m = 0, nonfront = 0;
-    int *fidx = snewn(nt, int);
-    int *cells = snewn(nt, int);
-    int *lst = snewn(ns, int);
-    struct mh_ctx c;
+    int i, j, k, q, m = 0, nnum = 0, ncomp = 0, rem = nmines - nflags;
+    int nonfront, W, bt = -1;
+    bool bmine = false, allfull = true;
+    int *fidx = snewn(nt, int), *ftile = snewn(nt, int), *lst = snewn(ns, int);
+    struct mh_num *num = snewn(nt, struct mh_num);
+    int *dsu = NULL, *cid = NULL, *pos = NULL, *order = NULL, *cstart = NULL;
+    int *cidx = NULL, *queue = NULL, *csize = NULL, *corder = NULL, *ncnt = NULL;
+    bool *fseen = NULL, *nseen = NULL;
+    struct mh_comp *comp = NULL;
     char *out = NULL;
+    mh_u64 *pre = NULL, *suf = NULL, *oth = NULL, *kb = NULL;
+    int *cs = NULL;
+    long budget = MH_NODES;
 
-    memset(&c, 0, sizeof c);
     for (i = 0; i < nt; i++) fidx[i] = -1;
-    c.cons_r = snewn(nt, int); c.cons_rem = snewn(nt, int); c.cons_cur = snewn(nt, int);
-    c.cons_cells = snewn(nt, int *); c.cons_n = snewn(nt, int);
     for (i = 0; i < nt; i++) {
         int fl, n2;
         if (!MH_IS_NUM(curr, i)) continue;
         n2 = mh_scan(curr, i, lst, &fl);
         if (!n2) continue;
+        num[nnum].r = curr->board[i] - fl;
+        num[nnum].n = n2;
+        num[nnum].f = snewn(n2, int);
         for (k = 0; k < n2; k++) {
-            if (fidx[lst[k]] < 0) { fidx[lst[k]] = m; cells[m++] = lst[k]; }
-            lst[k] = fidx[lst[k]];
+            if (fidx[lst[k]] < 0) { fidx[lst[k]] = m; ftile[m++] = lst[k]; }
+            num[nnum].f[k] = fidx[lst[k]];
         }
-        c.cons_r[nc] = curr->board[i] - fl; c.cons_rem[nc] = n2; c.cons_cur[nc] = 0;
-        c.cons_cells[nc] = snewn(n2, int);
-        memcpy(c.cons_cells[nc], lst, n2 * sizeof(int));
-        c.cons_n[nc] = n2;
-        nc++;
+        nnum++;
     }
-    c.m = m; c.nc = nc;
-    if (m == 0 || m > 80) goto done;
-    for (i = 0; i < nt; i++)
-        if (MH_IS_UNK(curr, i) && fidx[i] < 0) nonfront++;
-    c.cell_cons = snewn(m, int *); c.cell_nc = snewn(m, int);
-    for (i = 0; i < m; i++) { c.cell_cons[i] = snewn(nc + 1, int); c.cell_nc[i] = 0; }
-    for (i = 0; i < nc; i++) {
-        int j;
-        for (j = 0; j < c.cons_n[i]; j++) {
-            int cell = c.cons_cells[i][j];
-            c.cell_cons[cell][c.cell_nc[cell]++] = i;
+    if (m == 0 || rem < 0 || rem > nunk) {
+        /* No number touches a covered square: every square is as likely a
+         * mine as any other. */
+        if (m == 0 && msg && nunk > 0 && rem >= 0 && rem <= nunk) {
+            for (i = 0; i < nt && !MH_IS_UNK(curr, i); i++);
+            if (i < nt) mh_guess_msg(curr, i, (double)rem / nunk, msg, msgsize);
         }
+        goto done;
     }
-    c.val = snewn(m, char);
-    c.minecount = snewn(m, long);
-    for (i = 0; i < m; i++) c.minecount[i] = 0;
-    c.maxmines = nmines - nflags;
-    c.minmines = c.maxmines - nonfront;
-    mh_rec(&c, 0, 0);
-    if (c.nodes <= 3000000 && c.nsol > 0) {
-        for (i = 0; i < m && !out; i++) {
-            if (c.minecount[i] == 0)
-                out = mh_move(curr, "O", cells[i]);
-            else if (c.minecount[i] == c.nsol)
-                out = mh_flag_move(curr, cells[i]);
+    nonfront = nunk - m;
+
+    /* components: squares that share a number */
+    dsu = snewn(m, int);
+    for (i = 0; i < m; i++) dsu[i] = i;
+    for (q = 0; q < nnum; q++) {
+        for (k = 1; k < num[q].n; k++) {
+            int a = num[q].f[0], b = num[q].f[k];
+            while (dsu[a] != a) { dsu[a] = dsu[dsu[a]]; a = dsu[a]; }
+            while (dsu[b] != b) { dsu[b] = dsu[dsu[b]]; b = dsu[b]; }
+            if (a != b) dsu[a] = b;
         }
     }
-    for (i = 0; i < m; i++) sfree(c.cell_cons[i]);
-    sfree(c.cell_cons); sfree(c.cell_nc); sfree(c.val); sfree(c.minecount);
+    cid = snewn(m, int);
+    for (i = 0; i < m; i++) cid[i] = -1;
+    for (i = 0; i < m; i++) {
+        int a = i;
+        while (dsu[a] != a) a = dsu[a];
+        if (cid[a] < 0) cid[a] = ncomp++;
+        cid[i] = cid[a];
+    }
+    comp = snewn(ncomp, struct mh_comp);
+    memset(comp, 0, ncomp * sizeof(struct mh_comp));
+    csize = snewn(ncomp, int);
+    for (i = 0; i < ncomp; i++) csize[i] = 0;
+    for (i = 0; i < m; i++) csize[cid[i]]++;
+    ncnt = snewn(ncomp, int);
+    for (i = 0; i < ncomp; i++) ncnt[i] = 0;
+    for (q = 0; q < nnum; q++) ncnt[cid[num[q].f[0]]]++;
+    for (i = 0; i < ncomp; i++) {
+        comp[i].ft = snewn(csize[i], int);
+        comp[i].nums = snewn(ncnt[i] + 1, int);
+        comp[i].m = 0; comp[i].nn = 0;
+    }
+    /* numbers of every square (compressed rows), for the breadth-first order */
+    cstart = snewn(m + 1, int);
+    for (i = 0; i <= m; i++) cstart[i] = 0;
+    for (q = 0; q < nnum; q++)
+        for (k = 0; k < num[q].n; k++) cstart[num[q].f[k] + 1]++;
+    for (i = 0; i < m; i++) cstart[i + 1] += cstart[i];
+    cidx = snewn(cstart[m] + 1, int);
+    order = snewn(m, int);
+    for (i = 0; i < m; i++) order[i] = cstart[i];
+    for (q = 0; q < nnum; q++)
+        for (k = 0; k < num[q].n; k++) cidx[order[num[q].f[k]]++] = q;
+    fseen = snewn(m, bool); nseen = snewn(nnum + 1, bool);
+    for (i = 0; i < m; i++) fseen[i] = false;
+    for (q = 0; q < nnum; q++) nseen[q] = false;
+    pos = snewn(m, int);
+    queue = snewn(m, int);
+    for (i = 0; i < m; i++) {
+        int qh = 0, qt = 0;
+        struct mh_comp *C = &comp[cid[i]];
+        if (fseen[i]) continue;
+        fseen[i] = true; queue[qt++] = i;
+        while (qh < qt) {
+            int f = queue[qh++];
+            pos[f] = C->m;
+            C->ft[C->m++] = f;
+            for (j = cstart[f]; j < cstart[f + 1]; j++) {
+                int nq = cidx[j];
+                if (nseen[nq]) continue;
+                nseen[nq] = true;
+                C->nums[C->nn++] = nq;
+                for (k = 0; k < num[nq].n; k++) {
+                    int g = num[nq].f[k];
+                    if (!fseen[g]) { fseen[g] = true; queue[qt++] = g; }
+                }
+            }
+        }
+    }
+
+    /* enumerate the components, the small ones first */
+    corder = snewn(ncomp, int);
+    for (i = 0; i < ncomp; i++) {
+        for (j = i; j > 0 && comp[corder[j-1]].m > comp[i].m; j--)
+            corder[j] = corder[j-1];
+        corder[j] = i;
+    }
+    for (j = 0; j < ncomp; j++) {
+        struct mh_comp *C = &comp[corder[j]];
+        C->kok = snewn(C->m + 1, unsigned char);
+        C->can1 = snewn(C->m * (C->m + 1), unsigned char);
+        C->can0 = snewn(C->m * (C->m + 1), unsigned char);
+        memset(C->kok, 0, C->m + 1);
+        memset(C->can1, 0, C->m * (C->m + 1));
+        memset(C->can0, 0, C->m * (C->m + 1));
+        C->full = mh_enum_comp(C, num, pos, false, &budget);
+        if (!C->full) allfull = false;
+        else {
+            /* what is certain inside the component, whatever the total is */
+            for (i = 0; i < C->m; i++) {
+                bool m1 = false, m0 = false;
+                for (k = 0; k <= C->m; k++) {
+                    if (C->can1[i * (C->m + 1) + k]) m1 = true;
+                    if (C->can0[i * (C->m + 1) + k]) m0 = true;
+                }
+                if (!m1 || !m0) {
+                    int t = ftile[C->ft[i]];
+                    if (bt < 0 || t < bt) { bt = t; bmine = !m0; }
+                }
+            }
+            for (k = 0, i = 0; k <= C->m; k++) i |= C->kok[k];
+            if (!i) goto done;            /* no arrangement at all: leave it */
+        }
+    }
+    if (bt >= 0) goto found;
+    if (!allfull) goto done;
+
+    /* the total number of mines */
+    W = rem / 64 + 1;
+    kb = snewn(ncomp * W, mh_u64);
+    pre = snewn((ncomp + 1) * W, mh_u64);
+    suf = snewn((ncomp + 1) * W, mh_u64);
+    oth = snewn(W, mh_u64);
+    cs = snewn(rem + 2, int);
+    for (i = 0; i < ncomp; i++) {
+        for (k = 0; k < W; k++) kb[i * W + k] = 0;
+        for (k = 0; k <= comp[i].m && k <= rem; k++)
+            if (comp[i].kok[k]) kb[i * W + (k >> 6)] |= ((mh_u64)1) << (k & 63);
+    }
+    for (k = 0; k < W; k++) pre[k] = suf[ncomp * W + k] = 0;
+    pre[0] = 1; suf[ncomp * W] = 1;
+    for (i = 0; i < ncomp; i++) {
+        mh_sumset(pre + (i + 1) * W, kb + i * W, pre + i * W, rem, W);
+        mh_sumset(suf + (ncomp - 1 - i) * W, kb + (ncomp - 1 - i) * W,
+                  suf + (ncomp - i) * W, rem, W);
+    }
+    /* total feasible for the components together */
+    {
+        const mh_u64 *tot = pre + ncomp * W;
+        bool minep = false, safep = false;
+        for (k = 0; k <= rem; k++) {
+            int knf = rem - k;
+            if (!mh_bit(tot, k) || knf > nonfront) continue;
+            if (knf >= 1) minep = true;
+            if (knf <= nonfront - 1) safep = true;
+        }
+        if (!minep && !safep && nonfront >= 0) {
+            bool any = false;
+            for (k = 0; k <= rem; k++)
+                if (mh_bit(tot, k) && rem - k <= nonfront) any = true;
+            if (!any) goto done;              /* inconsistent: leave it */
+        }
+        if (nonfront >= 1 && (!minep || !safep)) {
+            for (i = 0; i < nt; i++) {
+                if (MH_IS_UNK(curr, i) && fidx[i] < 0) {
+                    if (bt < 0 || i < bt) { bt = i; bmine = !safep; }
+                    break;
+                }
+            }
+        }
+    }
+    /* every component: which numbers of mines it can have, given the rest */
+    for (j = 0; j < ncomp; j++) {
+        struct mh_comp *C = &comp[j];
+        bool *fk = snewn(C->m + 1, bool);
+        mh_sumset(oth, pre + j * W, suf + (j + 1) * W, rem, W);
+        cs[0] = 0;
+        for (k = 0; k <= rem; k++) cs[k + 1] = cs[k] + (mh_bit(oth, k) ? 1 : 0);
+        for (k = 0; k <= C->m; k++) {
+            int hi = rem - k, lo = rem - k - nonfront;
+            fk[k] = false;
+            if (!C->kok[k] || hi < 0) continue;
+            if (lo < 0) lo = 0;
+            if (cs[hi + 1] - cs[lo] > 0) fk[k] = true;
+        }
+        for (i = 0; i < C->m; i++) {
+            bool m1 = false, m0 = false;
+            for (k = 0; k <= C->m; k++) {
+                if (!fk[k]) continue;
+                if (C->can1[i * (C->m + 1) + k]) m1 = true;
+                if (C->can0[i * (C->m + 1) + k]) m0 = true;
+            }
+            if (!m1 || !m0) {
+                int t = ftile[C->ft[i]];
+                if (bt < 0 || t < bt) { bt = t; bmine = !m0; }
+            }
+        }
+        sfree(fk);
+    }
+    if (bt >= 0) goto found;
+
+    /* nothing is certain: count the arrangements and advise the safest guess */
+    if (msg) {
+        int R = rem + 1, bestt = -1, t0 = -1;
+        double best = 2.0;
+        bool counted = ((double)(ncomp + 1) * R <= 2e6 &&
+                        (double)ncomp * R * R <= 4e8);
+        for (j = 0; j < ncomp && counted; j++) {
+            struct mh_comp *C = &comp[j];
+            long b2 = MH_NODES;
+            if ((double)C->m * (C->m + 1) > 4e6) { counted = false; break; }
+            C->cnt = snewn(C->m + 1, double);
+            C->cc = snewn(C->m * (C->m + 1), double);
+            for (k = 0; k <= C->m; k++) C->cnt[k] = 0;
+            for (k = 0; k < C->m * (C->m + 1); k++) C->cc[k] = 0;
+            if (!mh_enum_comp(C, num, pos, true, &b2)) counted = false;
+        }
+        if (counted) {
+            double *B = snewn(R, double), *lb = snewn(R, double);
+            double *pp = snewn((ncomp + 1) * R, double);
+            double *ss = snewn((ncomp + 1) * R, double);
+            double *w = snewn(R, double), *cp = snewn(R, double), mxl = 0;
+
+            /* the ways to put t mines on the squares away from every number,
+             * C(nonfront, t), scaled */
+            lb[0] = 0;
+            for (k = 0; k < rem; k++)
+                lb[k + 1] = (k < nonfront) ?
+                    lb[k] + log((double)(nonfront - k)) - log((double)(k + 1))
+                    : -1e300;
+            for (k = 0; k <= rem; k++) if (lb[k] > mxl) mxl = lb[k];
+            for (k = 0; k <= rem; k++)
+                B[k] = (lb[k] < -1e299) ? 0.0 : exp(lb[k] - mxl);
+            /* pp[j]: the components before j, ss[j]: the components from j on,
+             * times B */
+            for (k = 0; k < R; k++) {
+                pp[k] = (k == 0) ? 1.0 : 0.0;
+                ss[ncomp * R + k] = B[k];
+            }
+            for (j = 0; j < ncomp; j++) {
+                for (k = 0; k < R; k++)
+                    cp[k] = (k <= comp[j].m) ? comp[j].cnt[k] : 0.0;
+                mh_pmul(pp + (j + 1) * R, cp, pp + j * R, rem);
+            }
+            for (j = ncomp - 1; j >= 0; j--) {
+                for (k = 0; k < R; k++)
+                    cp[k] = (k <= comp[j].m) ? comp[j].cnt[k] : 0.0;
+                mh_pmul(ss + j * R, cp, ss + (j + 1) * R, rem);
+            }
+            for (j = 0; j < ncomp; j++) {
+                struct mh_comp *C = &comp[j];
+                double den = 0;
+                mh_pmul(w, pp + j * R, ss + (j + 1) * R, rem);
+                for (k = 0; k <= C->m && k <= rem; k++)
+                    den += C->cnt[k] * w[rem - k];
+                if (den <= 0) continue;
+                for (i = 0; i < C->m; i++) {
+                    double nu = 0, p;
+                    int t = ftile[C->ft[i]];
+                    for (k = 0; k <= C->m && k <= rem; k++)
+                        nu += C->cc[i * (C->m + 1) + k] * w[rem - k];
+                    p = nu / den;
+                    if (p < best - 1e-12 ||
+                        (p <= best + 1e-12 && t < bestt)) {
+                        best = p; bestt = t;
+                    }
+                }
+            }
+            if (nonfront >= 1) {
+                double z = 0, e = 0, p;
+                for (k = 0; k <= rem; k++) {
+                    double wt = pp[ncomp * R + k] * B[rem - k];
+                    z += wt; e += wt * (rem - k);
+                }
+                for (i = 0; i < nt && t0 < 0; i++)
+                    if (MH_IS_UNK(curr, i) && fidx[i] < 0) t0 = i;
+                if (z > 0 && t0 >= 0) {
+                    p = e / z / nonfront;
+                    if (p < best - 1e-12 ||
+                        (p <= best + 1e-12 && t0 < bestt)) {
+                        best = p; bestt = t0;
+                    }
+                }
+            }
+            if (bestt >= 0)
+                mh_guess_msg(curr, bestt, best, msg, msgsize);
+            sfree(B); sfree(lb); sfree(pp); sfree(ss); sfree(w); sfree(cp);
+        }
+    }
+    goto done;
+
+found:
+    out = bmine ? mh_flag_move(curr, bt) : mh_move(curr, "O", bt);
 done:
-    for (i = 0; i < nc; i++) sfree(c.cons_cells[i]);
-    sfree(c.cons_r); sfree(c.cons_rem); sfree(c.cons_cur); sfree(c.cons_cells); sfree(c.cons_n);
-    sfree(fidx); sfree(cells); sfree(lst);
+    for (i = 0; i < nnum; i++) sfree(num[i].f);
+    sfree(num); sfree(fidx); sfree(ftile); sfree(lst);
+    if (comp) { for (i = 0; i < ncomp; i++) mh_comp_free(&comp[i]); sfree(comp); }
+    sfree(dsu); sfree(cid); sfree(pos); sfree(order); sfree(cstart); sfree(cidx);
+    sfree(queue); sfree(csize); sfree(corder); sfree(ncnt); sfree(fseen); sfree(nseen);
+    sfree(pre); sfree(suf); sfree(oth); sfree(kb); sfree(cs);
     return out;
 }
 
@@ -6059,9 +6489,10 @@ static char *hint_game(const game_state *orig, const game_state *curr,
             if (MH_IS_UNK(curr, i))
                 return mh_flag_move(curr, i);
     }
-    out = mh_hint(curr, nflags, n);
+    errbuf[0] = '\0';
+    out = mh_exact(curr, nflags, n, nunk, errbuf, sizeof errbuf);
     if (out) return out;
-    *error = "No logical next step found";
+    *error = errbuf[0] ? errbuf : "No logical next step found";
     return NULL;
 }
 

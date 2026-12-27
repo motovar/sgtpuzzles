@@ -1793,6 +1793,75 @@ done:
     return move;
 }
 
+/*
+ * Hint, deepest tier: the recursion of the solver, one square at a time.
+ * A puzzle of the Hard level is made so that the solver can finish it only
+ * by guessing (up to MAXRECURSE guesses deep); a guess that ends with no
+ * solution at all proves the opposite.  The squares are tried in the order
+ * in which the solver itself chooses them (the one that would light most of
+ * the dark squares first).  A square is decided when one of the two
+ * assumptions leaves no solution; "no solution" is only believed when the
+ * solver says 0 (a branch that ran out of recursion says -1 and decides
+ * nothing).  Returns true when something was decided (and recorded in the
+ * hint log); the caller propagates the consequences.
+ */
+static bool hint_deep_step(game_state *work)
+{
+    const unsigned dflags = F_SOLVE_FORCEUNIQUE | F_SOLVE_DISCOUNTSETS |
+        F_SOLVE_ALLOWRECURSE;
+    int w = work->w, h = work->h, n = 0, i, j, x, y;
+    int *cand = snewn(w * h, int), *score = snewn(w * h, int);
+    bool progress = false;
+    ll_data lld;
+
+    for (x = 0; x < w; x++) {
+        for (y = 0; y < h; y++) {
+            int s = 0;
+            if (!could_place_light(GRID(work, flags, x, y),
+                                   GRID(work, lights, x, y)))
+                continue;
+            list_lights(work, x, y, true, &lld);
+            FOREACHLIT(&lld, { if (GRID(work, lights, lx, ly) == 0) s++; });
+            /* insertion sort: highest score first, then the earliest */
+            for (i = n; i > 0 && score[i-1] < s; i--) {
+                cand[i] = cand[i-1]; score[i] = score[i-1];
+            }
+            cand[i] = y * w + x; score[i] = s;
+            n++;
+        }
+    }
+    for (j = 0; j < n && !progress; j++) {
+        game_state *t;
+        int r;
+        x = cand[j] % w; y = cand[j] / w;
+        hint_on = false;
+        t = dup_game(work);
+        GRID(t, flags, x, y) |= F_IMPOSSIBLE;
+        r = dosolve(t, dflags, NULL);
+        free_game(t);
+        if (r == 0) {                  /* no light here is impossible */
+            hint_on = true;
+            set_light(work, x, y, true);
+            progress = true;
+            break;
+        }
+        t = dup_game(work);
+        set_light(t, x, y, true);
+        r = dosolve(t, dflags, NULL);
+        free_game(t);
+        if (r == 0) {                  /* a light here is impossible */
+            hint_on = true;
+            hint_record(x, y, 'I');
+            GRID(work, flags, x, y) |= F_IMPOSSIBLE;
+            progress = true;
+        }
+    }
+    hint_on = true;
+    sfree(cand);
+    sfree(score);
+    return progress;
+}
+
 static char *hint_game(const game_state *orig, const game_state *curr,
                        const char **error)
 {
@@ -1859,6 +1928,8 @@ static char *hint_game(const game_state *orig, const game_state *curr,
                     }
                 }
             }
+            if (!prog && !grid_correct(work))
+                prog = hint_deep_step(work);
             if (prog) {
                 hint_on = true;
                 dosolve(work, F_SOLVE_FORCEUNIQUE | F_SOLVE_DISCOUNTSETS, NULL);
