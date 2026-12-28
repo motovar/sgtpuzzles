@@ -9,7 +9,7 @@ with Pillow for the icons).
   `XSRC="other.c ..."` adds more source files for games with several (Maze 3D, Binary, ...).
 * `stubs.c` - front end stubs, `null_drawing_api`, deterministic random seeds for the midend
   (`STUBSEED=<n>`, or `STUBSEED=time`).
-* `tests/smoke.c` - plays each preset and a number of seeds with the hint until the game is solved, also tries Solve.
+* `tests/smoke.c` - plays each preset and a number of seeds with the hint until the game is solved, also tries Solve (`SMOKE_PARAMS="20x20b20s2d2 30x16n170"` plays these parameter strings instead of the presets; `SMOKE_SLOW=<seconds>` lists the steps that took longer; the window is sized like the app does before it draws, so that the drawing code can run under UBSAN).
 * `tests/evfuzz.c` - random key/mouse/undo/redo/restart/serialise/new game events (use with ASAN; the leak in
   `newgame_undo_deserialise_check` of the midend is in `lsan.supp`: `LSAN_OPTIONS=suppressions=$PWD/lsan.supp`).
   `EVPREFS="view:1"` sets preferences of the game after every new game (keyword:number, for a choice the number of the
@@ -63,6 +63,18 @@ with Pillow for the icons).
     Environment: `SKS_W` (weight of the estimate in quarters of a push, 16), `SKS_M` (0 = no matching), `SKS_MB` (memory in MB, 96), `SKS_UNIT_MS` (unit of the
     restarts, 20), `SKS_SHORT` (percent of the time for the short searches, 35; the rest is one long search), `SKS_STUCKP` (what a box without a helpful push costs, in quarters of a push, 16), `SKS_NOFREEZE=1`, `SKS_NODEAD=1`
     (switch a cut off: the answers must stay right). Build with `-DSKS_DEBUG` and run with `V=3` to see the best state of a search that gave up. `tests/smoke.c` with `sokoban.c` as the game file plays the three presets through the whole midend.
+* Next step of Light Up (Hard) and Mines. `tests/smoke.c` with `lightup.c` or `mines.c` as the game file plays every preset to the end with the hint
+  (Mines needs `XSRC="<app>/app/src/main/jni/grid.c .../penrose.c .../penrose-legacy.c .../hat.c .../spectre.c .../tdq.c .../loopgen.c .../matching.c"`;
+  its Solve says "Game has not been started yet" in this test, as it does in the game before the first click).
+  - `tests/minehint.c` (game file `tests/empty.c`, it `#include`s `mines.c`; same `XSRC`): `minehint rand <games> [first seed] [max tiles=44] [grid type]` plays small random boards
+    of every grid type (`minehint list`) with the hint and, before every hint, enumerates all the arrangements of the mines that fit the numbers, the flags and
+    the total number of mines (the covered squares next to numbers by search, the others with binomial coefficients). Every move must be certain in all of them
+    (a square that is opened is safe in all, a flag is on a mine in all, "clear around" opens no mine), when the hint finds no move nothing may be certain, and the
+    advice to guess must name a square with the least risk (on a square grid) and give the right percentage. A few squares are opened, flagged or marked with a
+    question mark at random in between (always correctly), and after a guess the advised square is opened. Environment: `MH_MAXSIDE` (largest width and height, 7),
+    `MH_PCTLO` and `MH_PCTHI` (share of mines in percent, 10 and 40), `MH_NODES` (size of the enumeration, 30000000; a position that needs more is skipped and counted).
+    `MH_MAXSIDE=26 MH_PCTLO=25 MH_PCTHI=50 MH_NODES=2000000 minehint rand 150 1 700 0` plays boards of up to 650 squares with up to 293 hidden mines
+    (the bit sets of the mine counts then have several words). `minehint sumset <count> [first seed]` tests `mh_sumset` against a plain sum of sets.
 * `tests/bintest.c`, `tests/moscotest.c`, `tests/dectest.c` - white-box tests of Binary,
   Mosco and Decanting: they `#include` the game source (build with `tests/empty.c` as the game file and
   `-I<game directory>`). `bintest <n> unit` also checks the geometry of the picture at every tile size and, with a

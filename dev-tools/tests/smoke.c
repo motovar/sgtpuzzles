@@ -46,6 +46,18 @@ int main(int argc, char **argv)
     int limit;
 
     flatten(midend_get_presets(me, &limit));
+    if (getenv("SMOKE_PARAMS")) {
+        /* SMOKE_PARAMS="20x20b20s2d2 30x16n170": play these parameter strings instead of the presets */
+        char *list = strdup(getenv("SMOKE_PARAMS")), *tok, *save = NULL;
+        nents = 0;
+        for (tok = strtok_r(list, " ", &save); tok && nents < 200; tok = strtok_r(NULL, " ", &save)) {
+            game_params *gp = g->default_params();
+            g->decode_params(gp, tok);
+            ents[nents].title = strdup(tok);
+            ents[nents].params = gp;
+            nents++;
+        }
+    }
     for (id = 0; id < nents; id++) {
         int s, nfail = 0, nsolved = 0, nsolvefail = 0;
         double tgen = 0, tgenmax = 0, thint = 0, thintmax = 0, tstepmax = 0, tsolve = 0;
@@ -64,12 +76,15 @@ int main(int argc, char **argv)
             t0 = now();
             midend_new_game(me);
             t1 = now();
+            { int sx = 800, sy = 600; midend_size(me, &sx, &sy, true, 1.0); }   /* as the app does before it draws */
             tgen += t1 - t0; if (t1 - t0 > tgenmax) tgenmax = t1 - t0;
             while ((st = midend_status(me)) == 0 && n < maxsteps) {
                 double a = now(), b;
                 const char *e = midend_solve_step(me);
                 b = now();
                 thint += b - a; if (b - a > tstepmax) tstepmax = b - a;
+                if (getenv("SMOKE_SLOW") && b - a > atof(getenv("SMOKE_SLOW")))
+                    printf("%s: step %d took %.3f s\n", idbuf, n, b - a);   /* SMOKE_SLOW=<seconds>: list the slow steps */
                 if (e) { printf("%s: step %d: %s\n", idbuf, n, e); break; }
                 n++;
             }
@@ -81,6 +96,7 @@ int main(int argc, char **argv)
                 const char *e;
                 midend_game_id(me, idbuf);
                 midend_new_game(me);
+                { int sx = 800, sy = 600; midend_size(me, &sx, &sy, true, 1.0); }
                 t0 = now();
                 e = midend_solve(me);
                 tsolve += now() - t0;
