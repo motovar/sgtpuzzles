@@ -63,6 +63,13 @@ with Pillow for the icons).
     Environment: `SKS_W` (weight of the estimate in quarters of a push, 16), `SKS_M` (0 = no matching), `SKS_MB` (memory in MB, 96), `SKS_UNIT_MS` (unit of the
     restarts, 20), `SKS_SHORT` (percent of the time for the short searches, 35; the rest is one long search), `SKS_STUCKP` (what a box without a helpful push costs, in quarters of a push, 16), `SKS_NOFREEZE=1`, `SKS_NODEAD=1`
     (switch a cut off: the answers must stay right). Build with `-DSKS_DEBUG` and run with `V=3` to see the best state of a search that gave up. `tests/smoke.c` with `sokoban.c` as the game file plays the three presets through the whole midend.
+* The generator "Original" of Sokoban is upstream's (`tests/sokogen.c` and `tests/sokoup.c`). `tests/sokoup.c` includes the unchanged upstream file `unfinished/sokoban.c`
+  (the snapshot puzzles-20260923.616da16) as a unit of its own; only the table `const struct game thegame = {...}` at the end is cut off, because the `struct game` of the app has another
+  layout: `awk '/^const struct game thegame = \{/ {exit} {print}' <snapshot>/unfinished/sokoban.c > sokoban_up.c`. `tests/sokogen.c` makes levels with the same random seed with that
+  file and with the app (generator g0), compares the descriptions (the `,M` suffix of the app is cut off) and prints the share of walls, all and inside the board. Build:
+  `XSRC="tests/sokoup.c tests/sokostub.c <app>/app/src/main/jni/unfinished/sokoban-yasgen/yasgen150.c" sh nb.sh prog sokoban tests/empty.c tests/sokogen.c sokogen -I<app>/app/src/main/jni/unfinished "-DSOKOUP_SRC=\"<path of sokoban_up.c>\""`;
+  `sokogen [games per size=100] [first seed]` ends with status 1 when a level differs (the sizes: the presets and some more up to 40x30). On the code of before the fix (the app chose
+  the best of four candidates and opened up the unused floor) it finds 924 of 1100 levels different, with 0.6 % instead of 11.9 % walls inside a 12x10 board.
 * Next step of Light Up (Hard) and Mines. `tests/smoke.c` with `lightup.c` or `mines.c` as the game file plays every preset to the end with the hint
   (Mines needs `XSRC="<app>/app/src/main/jni/grid.c .../penrose.c .../penrose-legacy.c .../hat.c .../spectre.c .../tdq.c .../loopgen.c .../matching.c"`;
   its Solve says "Game has not been started yet" in this test, as it does in the game before the first click).
