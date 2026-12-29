@@ -74,6 +74,7 @@ static long sks_dbg_bestpops;
 #define SKS_UNIT        0.02            /* seconds: the unit of the lengths of the searches */
 #define SKS_SHORT       35              /* percent of the time for the short searches, the rest is one long search */
 #define SKS_STUCK       16              /* quarters of a push for a barrel without a push towards a goal */
+#define SKS_NOISE       128             /* quarters of a push: the largest random number that is added to a key in every search but the first */
 
 /* settings that the tests change (a cut switched off makes the search
  * slower, the answers stay right) */
@@ -81,6 +82,8 @@ static int sks_dbg_nofreeze = 0, sks_dbg_nodead = 0;
 static int sks_dbg_stuckp = SKS_STUCK;
 static double sks_dbg_unit = SKS_UNIT;
 static int sks_dbg_short = SKS_SHORT;
+static int sks_dbg_noise = SKS_NOISE;
+static int sks_dbg_seed0 = 0;           /* added to the number of every search: 1 makes the first search random too */
 
 typedef struct sks_stats {
     long pops, generated, closed, refined, dead, frozen, dups;
@@ -567,6 +570,27 @@ static bool sks_grow(void **p, size_t *cap, size_t need, size_t elem)
     return true;
 }
 
+/*
+ * The noise of the keys.  Every search after the first one adds a random
+ * number from 0 to amp (quarters of a push) to the key of every state, so
+ * that the restarts do not walk the same ways again: the time that a search
+ * needs is very uneven, and a restart that only turned the order of the
+ * children found the same traps again and again.  The number comes from a
+ * hash of the search and of the record, so a state has the same noise
+ * wherever it is queued.  Only the order of the states changes: the cuts and
+ * the end of a search that has tried everything are as exact as before.
+ */
+static int sks_noise(unsigned long long seed, int idx, int amp)
+{
+    unsigned long long z;
+    if (!seed || amp <= 0) return 0;
+    z = (seed * 0x9E3779B97F4A7C15ULL) ^ ((unsigned long long)idx * 0xBF58476D1CE4E5B9ULL);
+    z ^= z >> 31;
+    z *= 0x94D049BB133111EBULL;
+    z ^= z >> 29;
+    return (int)(z % (unsigned)(amp + 1));
+}
+
 static long long sks_key(long long f, int idx)
 {
     return f * 4294967296LL + (long long)(0xFFFFFFFFu - (unsigned)idx);
@@ -709,12 +733,13 @@ static bool sks_recs_reserve(sks_recs *R, size_t need)
  * (no player in it) and the player.  seconds, maxbytes: the limits;
  * weight: the weight of the estimate in the key, in quarters of a push;
  * matching: refine the estimate; seed: 0 expands the children in a fixed
- * order, another number in a random order of its own.  The result is as
- * that of sks_solve().
+ * order, another number in a random order of its own; noise: the largest
+ * random number that is added to a key (see sks_noise(); 0 for none).  The
+ * result is as that of sks_solve().
  */
 static char *sks_run(const sks_prob *P, const unsigned char *grid, int px, int py,
                      double seconds, size_t maxbytes, int weight, int matching,
-                     unsigned long long seed, int *status, sks_stats *stt)
+                     unsigned long long seed, int noise, int *status, sks_stats *stt)
 {
     int w = P->w, h = P->h;
     unsigned long long rng = seed * 0x9E3779B97F4A7C15ULL;
@@ -907,7 +932,8 @@ static char *sks_run(const sks_prob *P, const unsigned char *grid, int px, int p
                 pen = sks_dbg_stuckp * stuck;       /* in quarters of a push, like the key */
             }
             {
-                long long nk = sks_key((long long)R.g[r] * SKS_GSCALE + (long long)weight * m + pen, r);
+                long long nk = sks_key((long long)R.g[r] * SKS_GSCALE + (long long)weight * m + pen +
+                                       sks_noise(seed, r, noise), r);
                 if (!(it.flags & 1) && hn > 0 && nk > heap[0].key) {
                     sks_item re;
                     re.key = nk; re.idx = r; re.flags = 1;
@@ -1030,7 +1056,8 @@ static char *sks_run(const sks_prob *P, const unsigned char *grid, int px, int p
                     }
                     {
                         sks_item ni;
-                        ni.key = sks_key((long long)(g0 + 1) * SKS_GSCALE + (long long)weight * hs2 + pen, (int)R.n);
+                        ni.key = sks_key((long long)(g0 + 1) * SKS_GSCALE + (long long)weight * hs2 + pen +
+                                         sks_noise(seed, (int)R.n, noise), (int)R.n);
                         ni.idx = (int)R.n;
                         ni.flags = 0;
                         if (!sks_grow((void **)&heap, &hcap, hn + 1, sizeof(sks_item))) { stop = true; break; }
@@ -1113,13 +1140,15 @@ static char *sks_solve(const unsigned char *grid, int w, int h, int px, int py,
         double used = (double)(clock() - t0) / CLOCKS_PER_SEC, left = seconds - used, len;
         double shorts = seconds * sks_dbg_short / 100.0 - used;      /* what the short searches may still use */
         if (run > 0 && left <= 0) break;
+        int noise = 0;
         if (shorts > sks_dbg_unit / 2) {
             len = sks_dbg_unit * sks_luby(run + 1);
             if (len > shorts) len = shorts;
-        } else len = left;                   /* then one long search with the rest */
+            noise = sks_dbg_noise;           /* the short searches wander about... */
+        } else len = left;                   /* ...then one long search with the rest, in the order of the estimate */
         if (len > left || left - len < sks_dbg_unit) len = left > 0 ? left : 0.001;
         plan = sks_run(P, grid, px, py, len, maxbytes, weight, matching,
-                       (unsigned long long)run, &rstatus, &st);
+                       (unsigned long long)run + (unsigned long long)sks_dbg_seed0, noise, &rstatus, &st);
         tot.pops += st.pops; tot.generated += st.generated; tot.closed += st.closed;
         tot.refined += st.refined; tot.dead += st.dead; tot.frozen += st.frozen;
         tot.dups += st.dups;
