@@ -503,6 +503,8 @@ int main(int argc, char **argv)
 {
     sks_dbg_stuckp = env_int("SKS_STUCKP", SKS_STUCK);
     sks_dbg_short = env_int("SKS_SHORT", SKS_SHORT);
+    sks_dbg_noise = env_int("SKS_NOISE", SKS_NOISE);
+    sks_dbg_seed0 = env_int("SKS_SEED0", 0);
     sks_dbg_unit = env_int("SKS_UNIT_MS", (int)(SKS_UNIT * 1000 + 0.5)) / 1000.0;
     sks_dbg_nofreeze = env_int("SKS_NOFREEZE", 0);
     sks_dbg_nodead = env_int("SKS_NODEAD", 0);
