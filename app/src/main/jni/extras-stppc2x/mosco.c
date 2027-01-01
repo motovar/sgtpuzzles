@@ -526,6 +526,12 @@ struct msolver {
     /* what the "what if" may still take (about the number of bytes it
      * copies); when that is used up it finds nothing more */
     double work;
+    /* the constraints that have been looked at so far (what a "what if"
+     * costs a person is about how many of them it takes) */
+    long pops;
+    /* a "what if" counts as a contradiction only if it takes no more of those
+     * than this (0: no limit) */
+    long probe_limit;
 };
 
 struct sstate {
@@ -582,6 +588,8 @@ static struct msolver *msolver_new(const struct mosco_clues *cl)
     sv->qhead = sv->qlen = 0;
     sv->kindforce = true;
     sv->work = 1e30;
+    sv->pops = 0;
+    sv->probe_limit = 0;
     return sv;
 }
 
@@ -609,6 +617,7 @@ static int sv_pop(struct msolver *sv)
     sv->qhead = (sv->qhead + 1) % sv->qsize;
     sv->qlen--;
     sv->inq[id] = 0;
+    sv->pops++;
     return id;
 }
 
@@ -828,13 +837,15 @@ static int ss_whatif(struct msolver *sv, struct sstate *ss,
             if (!(dom & (dom - 1)) || popcnt8(dom) != pass) continue;
             for (e = 0; e < NDIR; e++) {
                 if (!(dom & (1u << e))) continue;
+                long p0 = sv->pops;
                 sv->work -= (double)sv->n + 2.0 * sv->k;
                 if (sv->work < 0) return 0;
                 ss_copy(sv, scratch, ss);
                 if (!ss_assign(sv, scratch, t, e) ||
                     !ss_propagate(sv, scratch)) {
                     sv_drain(sv);
-                    refuted |= 1u << e;
+                    if (!sv->probe_limit || sv->pops - p0 <= sv->probe_limit)
+                        refuted |= 1u << e;
                 }
             }
             if (refuted == dom) return -1;
@@ -1221,6 +1232,38 @@ static int find_solution(const struct mosco_clues *cl, const signed char *grid,
  */
 #define LEVEL_WORK 1.5e8
 #define EASY_WORK 2e9
+/* (Hard has more: the swaps that make a puzzle as hard as that is to be look
+ * at the whole board) */
+#define HARD_WORK 6e8
+
+/*
+ * What a puzzle of the level Hard has to be.  The "what if" is the way
+ * through such a puzzle, not just its last step: after the reasoning of
+ * Normal at least HARD_OPEN_LO percent of the tiles still have several arrows
+ * to choose from (and not more than HARD_OPEN_HI percent: a puzzle that is
+ * open from end to end is a task of hours), and the "what if" has to be used
+ * at least a few times (hard_rounds).  A person has to be able to follow it,
+ * too: a "what if" counts as a contradiction only if the clues and counts
+ * break within HARD_PROBE_LIMIT looks at a clue or a kind of arrow.
+ */
+#define HARD_OPEN_LO 35
+#define HARD_OPEN_HI 60
+#define HARD_PROBE_LIMIT 16
+/* On a big board the part that is hard is not to grow with it (the rest of the
+ * board is a matter of Easy, and that is work enough): the tiles that Normal
+ * leaves open are to be at least HARD_CAP_LO, and not more than HARD_CAP_HI at
+ * the most, however many tiles the board has. */
+#define HARD_CAP_LO 24
+#define HARD_CAP_HI 40
+/* The core of a big board (see gen_chain) is made as hard as Hard is to be by
+ * itself, as far as the squares of the board allow a big one; on a board with
+ * up to HARD_BOARD_MAX tiles it is the whole board that is made so, after the
+ * core (the core only gives a start) - the swaps look at the whole board, and
+ * that is a good deal of work for a board that is much bigger. */
+#define HARD_CORE_TILES 72
+#define HARD_CORE_ITERS 1500
+#define HARD_MIN_CORE 24
+#define HARD_BOARD_MAX 600
 
 struct mrand {
     unsigned long long s;
@@ -1266,6 +1309,7 @@ static struct gen *gen_new(const struct mosco_clues *shape, int level,
     g->theta = 4 + g->n / 8;
     g->cl = clues_new_core(shape->n, shape->k, shape->target, shape->kcount);
     g->sv = msolver_new(g->cl);
+    g->sv->probe_limit = HARD_PROBE_LIMIT;
     g->ss = ss_new(g->sv);
     sv_drain(g->sv);
     g->scratch = ss_new(g->sv);
@@ -1409,19 +1453,22 @@ static void random_arrangement(const struct mosco_clues *cl, signed char *sol,
 }
 
 /*
- * One go: a random arrangement and iters swaps.  True if a puzzle of the
- * level has come out (the arrangement is g->sol, and its clues are in g->cl).
+ * One go: a random arrangement and iters swaps.  True if an arrangement has
+ * come out that the reasoning of the level gets to the end of (the
+ * arrangement is g->sol, and its clues are in g->cl).  For Hard that is only
+ * where the puzzle is to be made out of: any arrangement that the reasoning
+ * of Hard solves will do (one that Normal solves, too), and gen_attempt makes
+ * it as hard as Hard is to be.
  *
- * For Normal and Hard the first part may get to an arrangement that is just
- * short of one (see gen_done), and then the swaps go on among those: a swap
- * is kept as long as the reasoning of the level still gets to the end, and
- * for Hard every swap that is not kept is looked at as well - if the basic
- * reasoning stops short but a "what if" gets to the end, that is the puzzle.
+ * For Normal the first part may get to an arrangement that is just short of
+ * a puzzle (see gen_done), and then the swaps go on among those: a swap is
+ * kept as long as the reasoning of the level still gets to the end.
  */
-static bool gen_attempt(struct gen *g, long iters)
+static bool gen_find(struct gen *g, long iters)
 {
     int n = g->n, kept = 0, cost, cur, r;
     long it;
+    bool hard = g->level == DIFF_HARD;
 
     g->spent = 0;
     random_arrangement(g->cl, g->sol, &g->rng);
@@ -1429,7 +1476,7 @@ static bool gen_attempt(struct gen *g, long iters)
     cost = gen_cost(g, kept);
     cur = cost;
     r = gen_done(g, cost);
-    if (r == 1) return true;
+    if (r == 1 || (hard && r == 2)) return true;
 
     for (it = 0; r == 0 && it < iters; it++) {
         int a, b, c2, d;
@@ -1458,7 +1505,7 @@ static bool gen_attempt(struct gen *g, long iters)
         cur = cost = c2;
         kept = 1 - kept;
         r = gen_done(g, cost);
-        if (r == 1) return true;
+        if (r == 1 || (hard && r == 2)) return true;
     }
     if (r != 2) return false;
 
@@ -1478,6 +1525,134 @@ static bool gen_attempt(struct gen *g, long iters)
         gen_swap(g, a, b);
     }
     return false;
+}
+
+/*
+ * What a puzzle of n tiles has to be to be Hard (see HARD_OPEN_LO): the
+ * number of tiles that the reasoning of Normal leaves open is to be from lo
+ * to hi, and the "what if" is to be needed at least minr times.
+ */
+static void hard_window(int n, int *lo, int *hi, int *minr)
+{
+    *lo = (HARD_OPEN_LO * n + 99) / 100;
+    *hi = HARD_OPEN_HI * n / 100;
+    if (*lo > HARD_CAP_LO) *lo = HARD_CAP_LO;
+    if (*hi > HARD_CAP_HI) *hi = HARD_CAP_HI;
+    if (*hi < *lo) *hi = *lo;
+    *minr = n >= 32 ? 3 : 2;
+}
+
+/* How far from the window a puzzle with so many tiles open is */
+static int hard_dist(int open, int rounds, int lo, int hi, int minr)
+{
+    int d = 0;
+
+    if (open < lo) d += lo - open;
+    if (open > hi) d += open - hi;
+    if (rounds < minr) d += minr - rounds;
+    return d;
+}
+
+/*
+ * The position that gen_cost has left in g->ss (the reasoning of Normal from
+ * the clues): do the "what if" steps of Hard (and what follows from each) get
+ * to the end of it?  rounds is how many of them it takes.
+ */
+static bool hard_rounds(struct gen *g, int *rounds)
+{
+    ss_copy(g->sv, g->check, g->ss);
+    *rounds = 0;
+    for (;;) {
+        int r;
+
+        if (ss_open(g->sv, g->check) == 0) return true;
+        r = ss_whatif(g->sv, g->check, g->scratch, NULL, NULL);
+        if (r <= 0) return false;
+        (*rounds)++;
+        if (!ss_propagate(g->sv, g->check)) {
+            sv_drain(g->sv);
+            return false;
+        }
+    }
+}
+
+/* The number of swaps that making an arrangement as hard as Hard is to be may take */
+static long hard_iters(int n)
+{
+    return 6000L + 250L * n;
+}
+
+/* What one swap of the hardening is worth in the unit of gen_attempt's work (the
+ * reasoning of Normal and then of Hard is a good deal more than a step of the
+ * search for the arrangement) */
+#define HARDEN_COST 8
+
+/*
+ * Make the arrangement g->sol (that the reasoning of Hard gets to the end of)
+ * as hard as Hard is to be.  The swaps of two arrows are looked at one after
+ * the other; one is kept if the reasoning of Hard still gets to the end (so
+ * the puzzle still has just that solution) and is no further from the window
+ * than before (hard_window).  True when it is inside.
+ */
+static bool gen_harden(struct gen *g, long iters, double work)
+{
+    int n = g->n, lo, hi, minr, kept = 0, open, rounds, dist;
+    long it;
+
+    hard_window(n, &lo, &hi, &minr);
+    if (iters > work / ((double)HARDEN_COST * n)) iters = (long)(work / ((double)HARDEN_COST * n));
+    gen_cost(g, kept);
+    open = g->nund[kept];
+    if (!hard_rounds(g, &rounds)) return false;
+    dist = hard_dist(open, rounds, lo, hi, minr);
+
+    for (it = 0; dist > 0 && it < iters; it++) {
+        int a = gen_rand(g) % n, b = gen_rand(g) % n, open2, rounds2, dist2;
+
+        if (g->sol[a] == g->sol[b]) continue;
+        g->spent += HARDEN_COST;
+        gen_swap(g, a, b);
+        gen_cost(g, 1 - kept);
+        open2 = g->nund[1 - kept];
+        /* (what is cheap to see first: no use in the "what if" if it is
+         * further from the window than it was) */
+        if (hard_dist(open2, minr, lo, hi, minr) > hard_dist(open, minr, lo, hi, minr) ||
+            !hard_rounds(g, &rounds2)) {
+            gen_swap(g, a, b);
+            continue;
+        }
+        dist2 = hard_dist(open2, rounds2, lo, hi, minr);
+        if (dist2 > dist) {
+            gen_swap(g, a, b);
+            continue;
+        }
+        kept = 1 - kept;
+        open = open2;
+        rounds = rounds2;
+        dist = dist2;
+#ifdef MOSCO_DEBUG
+        if (getenv("MOSCO_TRACE"))
+            fprintf(stderr, "  harden n=%d: trial %ld kept: open %d rounds %d dist %d (window %d..%d, %d)\n",
+                    n, it, open, rounds, dist, lo, hi, minr);
+#endif
+    }
+#ifdef MOSCO_DEBUG
+    if (getenv("MOSCO_TRACE"))
+        fprintf(stderr, "harden n=%d: end after %ld of %ld trials: open %d rounds %d dist %d\n",
+                n, it, iters, open, rounds, dist);
+#endif
+    return dist == 0;
+}
+
+/*
+ * One go (see gen_find) and, for Hard, the swaps that make the puzzle as hard
+ * as the level is to be.
+ */
+static bool gen_attempt(struct gen *g, long iters)
+{
+    if (!gen_find(g, iters)) return false;
+    if (g->level != DIFF_HARD) return true;
+    return gen_harden(g, hard_iters(g->n), 1e30);
 }
 
 #ifdef MOSCO_DEBUG
@@ -1525,7 +1700,7 @@ static bool verify_puzzle(struct msolver *sv, const signed char *sol, int level)
 }
 
 #ifdef MOSCO_DEBUG
-struct mosco_stats { long blocks, toobig, infeasible, nobalance, coresearch, corefail, verifyfail, found; long coresum; };
+struct mosco_stats { long blocks, toobig, infeasible, nobalance, coresearch, corefail, verifyfail, found, hardfail; long coresum; };
 static struct mosco_stats mstats;
 #define STAT(x) (mstats.x++)
 #else
@@ -1844,6 +2019,30 @@ static bool chain_feasible(const struct mosco_clues *cl,
 }
 
 /*
+ * A puzzle of a big board that the reasoning of Hard gets to the end of (the
+ * arrangement is sol, mostly the work of the chain) is made as hard as Hard
+ * is to be: swaps that leave a part of the board that Normal can't tell, which
+ * the "what if" gets to the end of (see gen_harden).  False if that hasn't
+ * worked out within a share of the work.
+ */
+static bool harden_board(const struct mosco_clues *cl, struct mrand *rng,
+                         signed char *sol, double *work)
+{
+    struct gen *g = gen_new(cl, DIFF_HARD,
+                            ((unsigned long long)mrand_next(rng) << 32) | mrand_next(rng));
+    bool ok;
+
+    memcpy(g->sol, sol, cl->n);
+    gen_make_clues(g);
+    g->spent = 0;
+    ok = gen_harden(g, hard_iters(cl->n), *work > 0 ? *work : 0);
+    *work -= (double)g->spent * cl->n;
+    if (ok) memcpy(sol, g->sol, cl->n);
+    gen_free(g);
+    return ok;
+}
+
+/*
  * A puzzle of the level for the board cl (the clues of it are set): the
  * arrangement is sol.  The core is a patch of about core_target tiles (none:
  * the chain does it all).  False if it hasn't worked out.
@@ -1998,6 +2197,8 @@ static bool gen_chain(struct mosco_clues *cl, struct msolver *sv, int level,
             int kc[NDIR], goes, ngoes;
             long iters;
             bool core_ok = false;
+            /* (a core of a big board is made as hard as Hard is to be by itself) */
+            bool core_hard = level == DIFF_HARD && n > HARD_BOARD_MAX;
 
             for (c = 0, ns = 0; c < k; c++) sidx[c] = in_core_sq[c] ? ns++ : -1;
             for (i = 0; i < nk; i++)
@@ -2010,14 +2211,14 @@ static bool gen_chain(struct mosco_clues *cl, struct msolver *sv, int level,
 #ifdef MOSCO_DEBUG
             mstats.coresum += nk;
 #endif
-            iters = (long)CORE_ITERS * nk;
+            iters = (long)(level == DIFF_HARD ? HARD_CORE_ITERS : CORE_ITERS) * nk;
             ngoes = CORE_GOES;
 #ifdef MOSCO_DEBUG
             if (dbg_core_iters >= 0) iters = (long)dbg_core_iters * nk;
             if (dbg_core_goes >= 0) ngoes = dbg_core_goes;
 #endif
             for (goes = 0; goes < ngoes && !core_ok && *work > 0; goes++) {
-                core_ok = gen_attempt(g, iters);
+                core_ok = core_hard ? gen_attempt(g, iters) : gen_find(g, iters);
                 *work -= (double)g->spent * nk;
             }
             if (core_ok) {
@@ -2028,6 +2229,14 @@ static bool gen_chain(struct mosco_clues *cl, struct msolver *sv, int level,
             clues_free(core);
             sfree(ctarget);
             if (!core_ok) { STAT(corefail); continue; }
+        }
+
+        if (level == DIFF_HARD) {
+            /* (on a big board the core has done that, if it is big enough for it to be worth anything) */
+            if (n > HARD_BOARD_MAX ? nk < HARD_MIN_CORE : !harden_board(cl, rng, sol, work)) {
+                STAT(hardfail);
+                continue;
+            }
         }
 
         arrangement_clues(cl, sol, cl->clue);
@@ -2062,12 +2271,14 @@ static char *new_game_desc(const game_params *params, random_state *rs,
     cl = clues_new(w, h, zeros);
     sfree(zeros);
     sv = msolver_new(cl);
+    sv->probe_limit = HARD_PROBE_LIMIT;     /* (a puzzle that is made is to be followed) */
     rng.s = ((unsigned long long)random_bits(rs, 32) << 32) | random_bits(rs, 32);
     rng.s |= 1;
 
     /* If the level can't be had (not for any size that is offered) the one below is */
     for (level = params->diff; level >= DIFF_EASY && !found; level--) {
-        double work = level == DIFF_EASY ? EASY_WORK : LEVEL_WORK;
+        double work = level == DIFF_EASY ? EASY_WORK :
+                      level == DIFF_HARD ? HARD_WORK : LEVEL_WORK;
 
         if (n <= SEARCH_TILES) work = 1e30;     /* (the search is all there is) */
         if (n > SEARCH_TILES
@@ -2075,7 +2286,8 @@ static char *new_game_desc(const game_params *params, random_state *rs,
             && !dbg_nochain
 #endif
             ) {
-            int ct = level == DIFF_EASY ? CORE_TILES_EASY : CORE_TILES;
+            int ct = level == DIFF_EASY ? CORE_TILES_EASY :
+                     level == DIFF_HARD ? HARD_CORE_TILES : CORE_TILES;
 #ifdef MOSCO_DEBUG
             if (level == DIFF_EASY && dbg_core_easy >= 0) ct = dbg_core_easy;
             if (level != DIFF_EASY && dbg_core_hard >= 0) ct = dbg_core_hard;
